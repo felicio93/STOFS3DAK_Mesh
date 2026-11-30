@@ -134,6 +134,7 @@ Steps:
 |---|---|
 | `configs/hgrid_m70.yaml` | M70-M72: force channels, -3 m everywhere else |
 | `configs/hgrid_m73.yaml` | M73: force channels, 0 m in `clip_to_zero`, +5 m in `clip_to_five`, -3 m elsewhere |
+| `configs/hgrid_m74.yaml` | M74: as `hgrid_m73`, written as `hgrid_m74` (made with the polygons of 2026-11-30) |
 
 ## High-resolution areas
 
