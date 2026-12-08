@@ -6,6 +6,10 @@ Steps (recipe configs/hgrid_*.yaml, command ``akmesh hgrid``):
 1. open the mesh (EPSG:4326, lon 0-360) and orient every element
    counterclockwise (``ocsmesh.utils.order_mesh``);
 2. interpolate the DEM (GEBCO, 0-360) to the nodes;
+2b. ``mesh_elevations`` (optional): inside the ``mask`` polygons, the
+   elevations of another SCHISM mesh (e.g. ``hgrid_stofs3dpac.gr3`` with
+   ``stofs_clip_mask.shp``) replace the DEM's: the source mesh is clipped to
+   the mask and interpolated linearly on its triangles;
 3. elevation limits, all as maxima on the elevation (positive up):
    - ``max_elevation`` (default -3) everywhere: at least 3 m deep;
    - ``max_elevation_areas``: polygons with their own maximum (0 at or below
@@ -14,6 +18,9 @@ Steps (recipe configs/hgrid_*.yaml, command ``akmesh hgrid``):
    - ``force_channels``: polygons whose attribute (``Depth``) gives a
      minimum depth; the node is at least that deep (|Depth| m below MSL),
      whatever the area limit. The sign of the attribute is ignored.
+3b. ``cte_depth`` (optional, last): every node inside a polygon of the
+   shapefile gets the polygon's ``Depth`` value as its elevation (negative
+   below MSL: -7 = 7 m deep, 0 = MSL), over every step above;
 4. boundaries: all land (``auto_generate`` with a threshold below any
    elevation), then the mesh edges crossing the ``open_boundaries`` shapes
    become open boundaries; each boundary type is written largest first;
@@ -122,6 +129,126 @@ def elevation_limits(x, y, z, hc) -> tuple:
     return z, report
 
 
+def read_gr3(path: Path, bbox=None) -> tuple:
+    """``(lon, lat, elevation, tria)`` of a SCHISM .gr3: longitudes 0-360,
+    elevation positive up (the file's depth is positive down), 0-based
+    triangles (quads split). With ``bbox`` (lon0, lat0, lon1, lat1 in 0-360)
+    only the elements with a node inside it, and their nodes, are kept.
+    Reads only the node and element blocks (fast for large meshes)."""
+    import pandas as pd
+    with open(path) as fh:
+        fh.readline()
+        ne, nn = (int(v) for v in fh.readline().split()[:2])
+    nodes = pd.read_csv(path, sep=r"\s+", header=None, skiprows=2, nrows=nn,
+                        usecols=[0, 1, 2, 3]).to_numpy("f8")
+    if not np.array_equal(nodes[:, 0], np.arange(1, nn + 1)):
+        raise ValueError(f"{path}: node ids are not 1..{nn} in order")
+    els = pd.read_csv(path, sep=r"\s+", header=None, skiprows=2 + nn,
+                      nrows=ne, names=range(6)).to_numpy("f8")
+    lon, lat, elev = np.mod(nodes[:, 1], 360.0), nodes[:, 2], -nodes[:, 3]
+    tri = els[els[:, 1] == 3][:, 2:5]
+    quad = els[els[:, 1] == 4][:, 2:6]
+    tri = np.vstack([tri, quad[:, [0, 1, 2]], quad[:, [0, 2, 3]]]).astype(int) - 1
+    if bbox is not None:
+        x0, y0, x1, y1 = bbox
+        inb = (lon >= x0) & (lon <= x1) & (lat >= y0) & (lat <= y1)
+        tri = tri[inb[tri].any(axis=1)]
+        keep = np.unique(tri)
+        new = np.full(nn, -1)
+        new[keep] = np.arange(len(keep))
+        lon, lat, elev, tri = lon[keep], lat[keep], elev[keep], new[tri]
+    return lon, lat, elev, tri
+
+
+def mesh_elevations(x, y, z, me) -> tuple:
+    """Elevations of another SCHISM mesh (e.g. STOFS-3D-Pacific) in place of
+    ``z`` at the nodes inside ``me['mask']``: the source mesh is clipped to
+    the mask (``ocsmesh.utils.clip_mesh_by_shape``, mask grown by two source
+    elements)
+    and interpolated linearly on its triangles. Nodes inside the mask that
+    no source triangle covers keep their value."""
+    import matplotlib.tri as mtri
+    from ocsmesh import utils
+    from ocsmesh.internal import MeshData
+    z = np.asarray(z, dtype="f8").copy()
+    mask = _read_lines_or_polygons(me["mask"])
+    inside = _nodes_in([mask], x, y)
+    report = {"mesh": Path(me["mesh"]).name, "mask": Path(me["mask"]).name,
+              "nodes_in_mask": int(inside.sum())}
+    if not inside.any():
+        _logger.warning("  no mesh node inside %s: nothing replaced",
+                        Path(me["mask"]).name)
+        report["nodes_replaced"] = 0
+        return z, report
+    pad = 0.25
+    x0, y0, x1, y1 = mask.bounds
+    lon, lat, elev, tri = read_gr3(me["mesh"], (x0 - pad, y0 - pad,
+                                                x1 + pad, y1 + pad))
+    if len(tri) == 0:
+        raise ValueError(f"{Path(me['mesh']).name} has no element inside the "
+                         f"bounds of {Path(me['mask']).name}")
+    src = MeshData(coords=np.column_stack([lon, lat]), tria=tri,
+                   values=elev.reshape(-1, 1), crs="EPSG:4326")
+    # Clip with the mask grown by twice the largest source element size here,
+    # so that a node inside the mask never falls in a source triangle whose
+    # corners are all outside it (values are replaced only inside the mask).
+    edges = np.hypot(lon[tri] - lon[np.roll(tri, 1, axis=1)],
+                     lat[tri] - lat[np.roll(tri, 1, axis=1)])
+    grow = 2.0 * float(np.percentile(edges, 99))
+    sub = utils.clip_mesh_by_shape(src, mask.buffer(grow), fit_inside=False)
+    vals = np.asarray(sub.values, dtype="f8").reshape(-1)
+    interp = mtri.LinearTriInterpolator(
+        mtri.Triangulation(sub.coords[:, 0], sub.coords[:, 1], sub.tria), vals)
+    idx = np.nonzero(inside)[0]
+    v = np.ma.filled(interp(x[idx], y[idx]), np.nan)
+    ok = np.isfinite(v)
+    change = v[ok] - z[idx[ok]]
+    z[idx[ok]] = v[ok]
+    report.update({
+        "source_nodes_used": int(len(sub.coords)),
+        "nodes_replaced": int(ok.sum()),
+        "nodes_in_mask_without_source": int((~ok).sum()),
+        "change_m": ({"median": float(np.median(change)),
+                      "max_abs": float(np.abs(change).max())}
+                     if ok.any() else None)})
+    if (~ok).any():
+        _logger.warning("  %d node(s) inside the mask are outside the source "
+                        "mesh: values kept", int((~ok).sum()))
+    return z, report
+
+
+def cte_depth(x, y, z, ce) -> tuple:
+    """Constant elevation per polygon of ``ce['shp']``: every node inside
+    gets the polygon's ``ce['field']`` value (elevation in m, negative below
+    MSL: -7 = 7 m deep). Applied last, over every other step; where polygons
+    overlap the later one wins."""
+    z = np.asarray(z, dtype="f8").copy()
+    gdf = read_polygons(ce["shp"])
+    fld = ce.get("field", "Depth")
+    if fld not in gdf.columns:
+        raise ValueError(f"{Path(ce['shp']).name}: no attribute {fld!r} "
+                         f"(columns: {list(gdf.columns)})")
+    report = {"shp": Path(ce["shp"]).name, "field": fld, "polygons": []}
+    done = np.zeros(len(z), bool)
+    for i, row in gdf.iterrows():
+        try:
+            v = float(row[fld])
+        except (TypeError, ValueError):
+            v = np.nan
+        m = _nodes_in([row.geometry], x, y)
+        entry = {"feature": int(i), "elevation": None if np.isnan(v) else v,
+                 "nodes": int(m.sum()), "overlap_earlier": int((m & done).sum())}
+        if np.isnan(v):
+            entry["skipped"] = f"no {fld} value"
+            _logger.warning("  cte_depth feature %s has no %s: skipped", i, fld)
+        else:
+            z[m] = v
+            done |= m
+        report["polygons"].append(entry)
+    report["nodes_set"] = int(done.sum())
+    return z, report
+
+
 def sort_boundaries(mesh) -> dict:
     """Each boundary type largest first (number of nodes). Returns the
     segment sizes per type."""
@@ -169,10 +296,25 @@ def make_hgrid(hc, mesh_path: Path, out_dir: Path) -> dict:
         raise RuntimeError(f"{n_nan} nodes got no DEM value (outside the raster?)")
     z_dem = z.copy()
 
+    mesh_rep = None
+    if hc.get("mesh_elevations"):
+        me = hc["mesh_elevations"]
+        _logger.info("Step 2b: elevations of %s inside %s",
+                     Path(me["mesh"]).name, Path(me["mask"]).name)
+        z, mesh_rep = mesh_elevations(x, y, z, me)
+        _logger.info("  %s", json.dumps(mesh_rep))
+
     _logger.info("Step 3: elevation limits")
     z, limits = elevation_limits(x, y, z, hc)
-    mesh.value[:] = z.reshape(np.shape(mesh.value))
     _logger.info("  %s", json.dumps(limits))
+
+    cte_rep = None
+    if hc.get("cte_depth"):
+        _logger.info("Step 3b: constant elevations of %s (last, over every "
+                     "other step)", Path(hc["cte_depth"]["shp"]).name)
+        z, cte_rep = cte_depth(x, y, z, hc["cte_depth"])
+        _logger.info("  %s", json.dumps(cte_rep))
+    mesh.value[:] = z.reshape(np.shape(mesh.value))
 
     _logger.info("Step 4: boundaries")
     mesh.boundaries.auto_generate(threshold=-999999)
@@ -204,7 +346,9 @@ def make_hgrid(hc, mesh_path: Path, out_dir: Path) -> dict:
         "nodes": int(len(z)), "triangles": int(len(md.tria)),
         "dem_elevation": {"min": float(z_dem.min()), "max": float(z_dem.max())},
         "depth": {"min": float(depth.min()), "max": float(depth.max())},
+        "mesh_elevations": mesh_rep,
         "limits": limits,
+        "cte_depth": cte_rep,
         "boundaries": {"open_shapes": n_open_shapes,
                        "open_nodes": sizes.get("None", []),
                        "land": len(sizes.get("0", [])),
@@ -229,7 +373,8 @@ def load_recipe(path, data_dir=None) -> dict:
             raise ValueError(f"{path.name}: '{k}' is required")
     known = {"name", "description", "data_dir", "dem", "interp_method",
              "max_elevation", "max_elevation_areas", "force_channels",
-             "open_boundaries", "machine", "job"}
+             "mesh_elevations", "cte_depth", "open_boundaries", "machine",
+             "job"}
     unknown = set(raw) - known
     if unknown:
         raise ValueError(f"{path.name}: unknown key(s) {sorted(unknown)}")
@@ -255,6 +400,17 @@ def load_recipe(path, data_dir=None) -> dict:
                                 "shp": p(raw["force_channels"]["shp"])}
     if raw.get("open_boundaries"):
         hc["open_boundaries"] = p(raw["open_boundaries"])
+    if raw.get("mesh_elevations"):
+        me = raw["mesh_elevations"]
+        if not isinstance(me, dict) or not {"mesh", "mask"} <= set(me):
+            raise ValueError(f"{path.name}: mesh_elevations needs mesh and mask")
+        hc["mesh_elevations"] = {"mesh": p(me["mesh"]), "mask": p(me["mask"])}
+    if raw.get("cte_depth"):
+        ce = raw["cte_depth"]
+        if not isinstance(ce, dict) or "shp" not in ce:
+            raise ValueError(f"{path.name}: cte_depth needs shp (and field)")
+        hc["cte_depth"] = {"shp": p(ce["shp"]),
+                           "field": str(ce.get("field", "Depth"))}
     if hc.get("interp_method", "linear") not in ("linear", "nearest", "spline"):
         raise ValueError("interp_method must be linear, nearest or spline")
     return hc
@@ -266,4 +422,8 @@ def inputs_of(hc) -> list:
         files.append(hc["force_channels"]["shp"])
     if hc.get("open_boundaries"):
         files.append(hc["open_boundaries"])
+    if hc.get("mesh_elevations"):
+        files += [hc["mesh_elevations"]["mesh"], hc["mesh_elevations"]["mask"]]
+    if hc.get("cte_depth"):
+        files.append(hc["cte_depth"]["shp"])
     return files

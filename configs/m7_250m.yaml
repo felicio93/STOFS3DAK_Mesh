@@ -1,0 +1,33 @@
+# m6_hires + 250 m areas (250m_areas.shp): 250 m inside, growing to the 750 m
+# of the 500m_areas patch within 2 km (rate 1e-3: 250 * (1 + 1e-3 * 2000) = 750).
+# hmin is 250 m, so method is exact: 'fast' would evaluate the size function on
+# a 125 m raster over the whole domain. Run 'akmesh check' first: it warns where
+# a region (below_200, coarse_*) would raise a patch, and estimates the nodes.
+name: AK_m7_250m
+description: m6_hires + 250 m areas
+data_dir: ../inputs   # the repository's inputs/ folder
+domain: AKdomain_20261014.shp
+dem: GEBCO_2026.tif
+hmin: 250
+hmax: 3500
+method: exact     # hmin 250: 'fast' would need a 125 m raster of the whole domain
+engine: gmsh
+bnd_factor: 1.0     # Gmsh 'adapt' boundary spacing = size x this. Keep 1.0: larger values
+                    # make the boundary elements coarser and flatter (1.5: first row ~1.2-1.4x
+                    # the interior, quality down to 0.7; tested 2026-12-08)
+metric_crs: "+proj=lcc +lat_1=52.75 +lat_2=71.75 +lat_0=62.25 +lon_0=-171.5 +k_0=1.014049 +ellps=WGS84 +units=m +no_defs"
+    # Lambert conformal fitted to the AK domain (what OCSMesh metric_crs 'auto' picks), scaled so
+    # elements are never coarser than requested (0.964-1.000 of the size). Conformal = equilateral
+    # triangles on the ground; EPSG:3338 (equal-area) stretched them ~7% north of 72N (tested 2026-12-08)
+machine: gaea_c6
+refinements:
+  - {name: shelf_150, kind: patch, shp: 150m_contour.shp, size: 1500, rate: 1.48e-5}
+  - {name: below_150_patch, kind: patch, shp: below_150m_contour.shp, size: 2500}
+  - {name: below_200, kind: region, shp: below_200m_contour.shp, size: 2500, rate: 5.0e-5}
+  - {name: bering_2500, kind: patch, shp: beringsea.shp, size: 2500}
+  - {name: coarse_south, kind: region, shp: coarse_ocean_south.shp, size: 3500, rate: 1.0e-5}
+  - {name: coarse_north, kind: region, shp: coarse_ocean_north.shp, size: 3500, rate: 1.0e-5}
+  # 750 m inside; 750 -> 1500 m over ~10 km outside (rate 1e-4)
+  - {name: hires, kind: patch, shp: 500m_areas.shp, size: 750, rate: 1.0e-4, size_field: size_m}
+  # 250 m inside; 250 -> 750 m (the 500m_areas patch) within 2 km outside
+  - {name: hires_250, kind: patch, shp: 250m_areas.shp, size: 250, rate: 1.0e-3}

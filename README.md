@@ -14,6 +14,7 @@ submits the batch job that builds the mesh on the HPC.
 |---|---|
 | `configs/m5_no_center.yaml` | the recipe of the M70-M74 mesh (2026-11-19, `fast`, 1,701,388 nodes; built then with `bnd_factor` 1.5 and the patched OCSMesh, now 1.0 and OCSMesh main) |
 | `configs/m6_hires.yaml` | m5 + 750 m areas from `500m_areas.shp` (to 1500 m over ~10 km) |
+| `configs/m7_250m.yaml` | m6 + 250 m areas from `250m_areas.shp` (to the 750 m of `500m_areas` within 2 km); `hmin` 250, `method: exact` |
 
 `inputs/` holds every input file (domain, refinement and clipping polygons,
 GEBCO), so a clone has all it needs; the recipes point at it with
@@ -121,6 +122,14 @@ limit, depth range, boundary sizes).
 Steps:
 1. open the mesh and orient every element counterclockwise (`order_mesh`);
 2. interpolate GEBCO to the nodes (`interp_method`, default linear);
+   - `mesh_elevations` (optional): inside the `mask` polygons
+     (`stofs_clip_mask.shp`), the elevations of another SCHISM mesh
+     (`hgrid_stofs3dpac.gr3`, depth positive down as any `.gr3`; in
+     `data_dir` or a full path) replace GEBCO's: the source mesh is clipped
+     to the mask (`ocsmesh.utils.clip_mesh_by_shape`) and interpolated
+     linearly on its triangles. Only the node and element blocks are read,
+     so a large mesh is fine; the summary reports the nodes replaced and the
+     change;
 3. elevation limits, all maxima on the elevation (positive up):
    - `max_elevation: -3`: at least 3 m deep everywhere;
    - `max_elevation_areas`: polygons with their own maximum in place of -3
@@ -128,6 +137,9 @@ Steps:
    - `force_channels`: each polygon at least `|Depth|` m deep (the sign of
      the attribute is ignored; a polygon without a value is skipped and
      reported), to open channels the DEM blocks;
+   - `cte_depth` (optional, last): every node inside a polygon of
+     `cte_depth.shp` gets the polygon's `Depth` value as its elevation
+     (m, negative below MSL: -7 = 7 m deep, 0 = MSL), over everything above;
 4. boundaries: everything land (islands as interior boundaries), then the
    mesh edges crossing `open_boundaries` (`bnd1.shp`) become open; each
    boundary type is written largest first.
@@ -137,6 +149,7 @@ Steps:
 | `configs/hgrid_m70.yaml` | M70-M72: force channels, -3 m everywhere else |
 | `configs/hgrid_m73.yaml` | M73: force channels, 0 m in `clip_to_zero`, +5 m in `clip_to_five`, -3 m elsewhere |
 | `configs/hgrid_m74.yaml` | M74: as `hgrid_m73`, written as `hgrid_m74` (made with the polygons of 2026-11-30) |
+| `configs/hgrid_m7_250m.yaml` | as `hgrid_m74`, plus STOFS-3D-Pacific elevations inside `stofs_clip_mask.shp` and the constant elevations of `cte_depth.shp` |
 
 ## High-resolution areas
 

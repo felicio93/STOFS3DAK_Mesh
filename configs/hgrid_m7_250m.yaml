@@ -1,0 +1,22 @@
+# hgrid for the m7_250m mesh: hgrid_m74, plus the STOFS-3D-Pacific elevations
+# inside stofs_clip_mask.shp (after GEBCO, before the limits) and the constant
+# elevations of cte_depth.shp (last, over every other step).
+name: hgrid_m7_250m
+data_dir: ../inputs
+dem: GEBCO_2026.tif
+interp_method: linear
+max_elevation: -3
+max_elevation_areas:       # replace max_elevation inside the polygons (highest wins on overlap)
+  - {shp: clip_to_zero.shp, max_elevation: 0}
+  - {shp: clip_to_five.shp, max_elevation: 5}
+force_channels:
+  shp: force_channels.shp
+  depth_field: Depth
+mesh_elevations:           # elevations of this SCHISM mesh replace GEBCO inside the mask
+  mesh: hgrid_stofs3dpac.gr3   # in data_dir, or a full path (depth positive down, as any .gr3)
+  mask: stofs_clip_mask.shp
+cte_depth:                 # last step: nodes inside get the polygon's Depth as elevation
+  shp: cte_depth.shp       # (m, negative below MSL: -7 = 7 m deep, 0 = MSL)
+  field: Depth
+open_boundaries: bnd1.shp
+machine: gaea_c6
