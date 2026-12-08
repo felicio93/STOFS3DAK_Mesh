@@ -8,7 +8,7 @@ gpd = pytest.importorskip("geopandas")
 from shapely.geometry import box  # noqa: E402
 
 from stofs3dak_mesh.hgrid import (cte_depth, load_recipe, mesh_elevations,  # noqa: E402
-                                  read_2dm, read_gr3)
+                                  read_mesh_file)
 
 
 def _write_gr3(path, lon, lat, depth, tri, quad=()):
@@ -24,7 +24,10 @@ def _write_gr3(path, lon, lat, depth, tri, quad=()):
         for q in quad:
             fh.write(f"{k} 4 {q[0] + 1} {q[1] + 1} {q[2] + 1} {q[3] + 1}\n")
             k += 1
-        fh.write("0 = Number of open boundaries\n")
+        fh.write("0 = Number of open boundaries\n"
+                 "0 = Total number of open boundary nodes\n"
+                 "0 = Number of land boundaries\n"
+                 "0 = Total number of land boundary nodes\n")
 
 
 def _grid_gr3(path, lon0, lon1, lat0, lat1, n=21, depth=None):
@@ -49,11 +52,11 @@ def test_read_gr3_across_180_and_quads(tmp_path):
     lat = np.array([60.0, 60.0, 61.0, 61.0, 60.5])
     _write_gr3(f, lon, lat, [10, 20, 30, 40, 50], tri=[[0, 4, 3]],
                quad=[[0, 1, 2, 3]])
-    x, y, z, tri = read_gr3(f)
+    x, y, z, tri = read_mesh_file(f)
     assert x.min() >= 0 and np.isclose(x.max(), 180.5)
     np.testing.assert_allclose(z, [-10, -20, -30, -40, -50])
     assert tri.shape == (3, 3)
-    x2, _, _, tri2 = read_gr3(f, bbox=(179.9, 59, 181, 62))
+    x2, _, _, tri2 = read_mesh_file(f, bbox=(179.9, 59, 181, 62))
     assert len(tri2) == 2 and len(x2) == 4          # the quad, not the triangle
 
 
@@ -130,18 +133,18 @@ def _write_2dm(path, lon, lat, val, tri, quad=(), ids=None):
 
 
 def test_read_2dm_ids_quads_and_sign(tmp_path):
+    """OCSMesh reads the .2dm; the sign comes from values."""
     f = tmp_path / "m.2dm"
     lon = np.array([179.5, -179.5, -179.5, 179.5, 179.0])
     lat = np.array([60.0, 60.0, 61.0, 61.0, 60.5])
     _write_2dm(f, lon, lat, [10, 20, 30, 40, 50], tri=[[0, 4, 3]],
                quad=[[0, 1, 2, 3]], ids=[7, 3, 12, 5, 9])        # any order
-    x, y, z, tri = read_2dm(f, values="depth")
-    order = np.argsort([7, 3, 12, 5, 9])                       # sorted by id
-    np.testing.assert_allclose(z, -np.array([10, 20, 30, 40, 50.])[order])
+    x, y, z, tri = read_mesh_file(f, values="depth")
+    np.testing.assert_allclose(np.sort(z), -np.array([50, 40, 30, 20, 10.]))
     assert x.min() >= 0 and tri.shape == (3, 3)
     pts = np.column_stack([x, y])[tri[0]]                        # first triangle
     np.testing.assert_allclose(sorted(pts[:, 0]), sorted([179.5, 179.0, 179.5]))
-    _, _, z2, _ = read_2dm(f, values="elevation")
+    _, _, z2, _ = read_mesh_file(f, values="elevation")
     np.testing.assert_allclose(z2, -z)
 
 
@@ -166,8 +169,9 @@ def test_mesh_elevations_from_2dm_depths_and_sign_check(tmp_path):
     out, rep = mesh_elevations(x, y, dem, {"mesh": src, "mask": mask,
                                            "values": "depth"})
     np.testing.assert_allclose(out, -(100.0 * (x - 178.0) + 5.0), atol=1e-6)
-    assert rep["correlation_with_dem"] > 0.9
-    with pytest.raises(ValueError, match="anti-correlated"):
+    sc = rep["sign_check"]
+    assert sc["median_abs_diff_m"] < 0.5 * sc["median_abs_diff_flipped_m"]
+    with pytest.raises(ValueError, match="flipped"):
         mesh_elevations(x, y, dem, {"mesh": src, "mask": mask,
                                     "values": "elevation"})
 

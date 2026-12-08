@@ -128,10 +128,11 @@ Steps:
      full path) replace GEBCO's: the source mesh is clipped to the mask
      (`ocsmesh.utils.clip_mesh_by_shape`) and interpolated linearly on its
      triangles. `values: depth` (positive down; always for `.gr3`) or
-     `values: elevation` says what the file holds (required for `.2dm`); the
-     step stops if the result is anti-correlated with GEBCO (sign inverted).
-     Only the nodes and elements are read, so a large mesh is fine; the
-     summary reports the nodes replaced, the change and the correlation;
+     `values: elevation` says what the file holds (required for `.2dm`;
+     OCSMesh returns `.2dm` values as they are in the file); the step stops
+     if the source matches GEBCO at least twice as well flipped (sign
+     inverted). The summary reports the nodes replaced, the change and the
+     sign check;
 3. elevation limits, all maxima on the elevation (positive up):
    - `max_elevation: -3`: at least 3 m deep everywhere;
    - `max_elevation_areas`: polygons with their own maximum in place of -3

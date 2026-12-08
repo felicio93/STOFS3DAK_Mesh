@@ -11,8 +11,8 @@ Steps (recipe configs/hgrid_*.yaml, command ``akmesh hgrid``):
    ``stofs_3d_pac_hgrid.2dm`` with ``stofs_clip_mask.shp``) replace the
    DEM's: the source mesh is clipped to the mask and interpolated linearly
    on its triangles. ``values`` says whether the file holds depths (positive
-   down, default; always so for .gr3) or elevations; a source anti-correlated
-   with the DEM (sign inverted) stops the run;
+   down, default; always so for .gr3) or elevations; a source that matches
+   the DEM much better flipped (sign inverted) stops the run;
 3. elevation limits, all as maxima on the elevation (positive up):
    - ``max_elevation`` (default -3) everywhere: at least 3 m deep;
    - ``max_elevation_areas``: polygons with their own maximum (0 at or below
@@ -132,29 +132,6 @@ def elevation_limits(x, y, z, hc) -> tuple:
     return z, report
 
 
-def read_gr3(path: Path, bbox=None) -> tuple:
-    """``(lon, lat, elevation, tria)`` of a SCHISM .gr3: longitudes 0-360,
-    elevation positive up (the file's depth is positive down), 0-based
-    triangles (quads split). With ``bbox`` (lon0, lat0, lon1, lat1 in 0-360)
-    only the elements with a node inside it, and their nodes, are kept.
-    Reads only the node and element blocks (fast for large meshes)."""
-    import pandas as pd
-    with open(path) as fh:
-        fh.readline()
-        ne, nn = (int(v) for v in fh.readline().split()[:2])
-    nodes = pd.read_csv(path, sep=r"\s+", header=None, skiprows=2, nrows=nn,
-                        usecols=[0, 1, 2, 3]).to_numpy("f8")
-    if not np.array_equal(nodes[:, 0], np.arange(1, nn + 1)):
-        raise ValueError(f"{path}: node ids are not 1..{nn} in order")
-    els = pd.read_csv(path, sep=r"\s+", header=None, skiprows=2 + nn,
-                      nrows=ne, names=range(6)).to_numpy("f8")
-    lon, lat, elev = np.mod(nodes[:, 1], 360.0), nodes[:, 2], -nodes[:, 3]
-    tri = els[els[:, 1] == 3][:, 2:5]
-    quad = els[els[:, 1] == 4][:, 2:6]
-    tri = np.vstack([tri, quad[:, [0, 1, 2]], quad[:, [0, 2, 3]]]).astype(int) - 1
-    return _subset(lon, lat, elev, tri, bbox)
-
-
 def _subset(lon, lat, val, tri, bbox):
     """The elements with a node inside ``bbox`` (and their nodes)."""
     if bbox is None:
@@ -168,61 +145,36 @@ def _subset(lon, lat, val, tri, bbox):
     return lon[keep], lat[keep], val[keep], new[tri]
 
 
-def read_2dm(path: Path, bbox=None, values: str = "elevation") -> tuple:
-    """``(lon, lat, elevation, tria)`` of an SMS .2dm (ND, E3T, E4Q lines;
-    node ids in any order): longitudes 0-360, 0-based triangles (quads
-    split). The ND value is an elevation (positive up) or, with
-    ``values='depth'``, a depth (positive down). Read in chunks, so large
-    meshes are fine; ``bbox`` as in ``read_gr3``."""
-    import pandas as pd
-    nd, e3, e4 = [], [], []
-    for ch in pd.read_csv(path, sep=r"\s+", header=None, names=range(7),
-                          dtype=str, chunksize=2_000_000, on_bad_lines="skip"):
-        card = ch[0]
-        for key, cols, out in (("ND", [1, 2, 3, 4], nd),
-                               ("E3T", [2, 3, 4], e3),
-                               ("E4Q", [2, 3, 4, 5], e4)):
-            sel = card == key
-            if sel.any():
-                out.append(ch.loc[sel, cols].to_numpy(dtype="f8"))
-    if not nd or not (e3 or e4):
-        raise ValueError(f"{path}: no ND/E3T/E4Q lines (not a 2DM mesh?)")
-    nd = np.vstack(nd)
-    ids = nd[:, 0].astype(np.int64)
-    order = np.argsort(ids)
-    ids, nd = ids[order], nd[order]
-
-    def index(node_ids):
-        node_ids = node_ids.astype(np.int64)
-        pos = np.searchsorted(ids, node_ids)
-        if (pos >= len(ids)).any() or not np.array_equal(ids[pos], node_ids):
-            raise ValueError(f"{path}: elements refer to missing nodes")
-        return pos
-
-    tri = [index(e) for e in e3]
-    for q in e4:
-        q = index(q)
-        tri += [q[:, [0, 1, 2]], q[:, [0, 2, 3]]]
-    tri = np.vstack(tri)
-    val = nd[:, 3]
-    elev = -val if values == "depth" else val
-    return _subset(np.mod(nd[:, 1], 360.0), nd[:, 2], elev, tri, bbox)
-
-
 def read_mesh_file(path: Path, bbox=None, values=None) -> tuple:
-    """``(lon, lat, elevation, tria)`` of a .gr3 (or .ll; values are depths
-    unless ``values='elevation'``) or a .2dm (``values`` required: 'depth'
-    or 'elevation')."""
-    suffix = Path(path).suffix.lower()
-    if suffix == ".2dm":
-        if values not in ("depth", "elevation"):
-            raise ValueError(f"{Path(path).name}: a .2dm needs values: depth "
-                             f"or values: elevation")
-        return read_2dm(path, bbox, values)
-    if suffix in (".gr3", ".ll"):
-        lon, lat, elev, tri = read_gr3(path, bbox)
-        return lon, lat, (-elev if values == "elevation" else elev), tri
-    raise ValueError(f"{Path(path).name}: mesh must be .gr3, .ll or .2dm")
+    """``(lon, lat, elevation, tria)`` of a mesh read with OCSMesh
+    (``Mesh.open``: .gr3, .ll or .2dm): longitudes 0-360, elevation positive
+    up, 0-based triangles (quads split). OCSMesh turns a .gr3's depths into
+    elevations but returns .2dm values as they are in the file, so a .2dm
+    needs ``values``: 'depth' (positive down) or 'elevation'. With ``bbox``
+    (lon0, lat0, lon1, lat1 in 0-360) only the elements with a node inside
+    it, and their nodes, are kept."""
+    from ocsmesh import Mesh
+    path = Path(path)
+    suffix = path.suffix.lower()
+    if suffix not in (".gr3", ".ll", ".2dm"):
+        raise ValueError(f"{path.name}: mesh must be .gr3, .ll or .2dm")
+    if suffix == ".2dm" and values not in ("depth", "elevation"):
+        raise ValueError(f"{path.name}: a .2dm needs values: depth or "
+                         f"values: elevation")
+    md = Mesh.open(str(path), crs=4326).meshdata
+    val = np.asarray(md.values, dtype="f8").reshape(-1)
+    if suffix == ".2dm" and values == "depth":
+        val = -val
+    elif suffix != ".2dm" and values == "elevation":
+        val = -val                     # a .gr3 that holds elevations
+    tri = np.asarray(md.tria, dtype=int).reshape(-1, 3)
+    quad = np.asarray(md.quad if md.quad is not None else [], dtype=int)
+    if quad.size:
+        quad = quad.reshape(-1, 4)
+        tri = np.vstack([tri, quad[:, [0, 1, 2]], quad[:, [0, 2, 3]]])
+    lon = np.mod(np.asarray(md.coords[:, 0], dtype="f8"), 360.0)
+    lat = np.asarray(md.coords[:, 1], dtype="f8")
+    return _subset(lon, lat, val, tri, bbox)
 
 
 def mesh_elevations(x, y, z, me) -> tuple:
@@ -269,20 +221,31 @@ def mesh_elevations(x, y, z, me) -> tuple:
     ok = np.isfinite(v)
     change = v[ok] - z[idx[ok]]
     # A source read with the wrong sign (depth taken as elevation or the
-    # reverse) is anti-correlated with the DEM values it replaces: stop.
-    corr = None
-    if ok.sum() >= 20 and np.std(v[ok]) > 0 and np.std(z[idx[ok]]) > 0:
-        corr = float(np.corrcoef(v[ok], z[idx[ok]])[0, 1])
-        if corr < -0.3:
-            raise ValueError(
-                f"{Path(me['mesh']).name}: its values are anti-correlated "
-                f"with the DEM inside the mask (r = {corr:.2f}); the sign is "
-                f"probably wrong: set mesh_elevations values to "
-                f"{'elevation' if me.get('values', 'depth') == 'depth' else 'depth'}")
+    # reverse) matches the DEM values it replaces far better when flipped:
+    # stop if the flipped source is at least twice as close (median absolute
+    # difference) where the DEM is at least 2 m from MSL.
+    sign = None
+    if ok.sum() >= 20:
+        zz, vv = z[idx[ok]], v[ok]
+        w = np.abs(zz) >= 2.0
+        if w.sum() >= 20:
+            as_read = float(np.median(np.abs(vv[w] - zz[w])))
+            flipped = float(np.median(np.abs(-vv[w] - zz[w])))
+            sign = {"median_abs_diff_m": as_read,
+                    "median_abs_diff_flipped_m": flipped}
+            if flipped < 0.5 * as_read:
+                other = ("elevation" if me.get("values", "depth") == "depth"
+                         else "depth")
+                raise ValueError(
+                    f"{Path(me['mesh']).name}: flipped, its values are much "
+                    f"closer to the DEM inside the mask (median difference "
+                    f"{flipped:.1f} m against {as_read:.1f} m as read): the "
+                    f"sign is probably wrong; set mesh_elevations values to "
+                    f"{other}")
     z[idx[ok]] = v[ok]
     report.update({
         "values": me.get("values", "depth"),
-        "correlation_with_dem": corr,
+        "sign_check": sign,
         "source_nodes_used": int(len(sub.coords)),
         "nodes_replaced": int(ok.sum()),
         "nodes_in_mask_without_source": int((~ok).sum()),
