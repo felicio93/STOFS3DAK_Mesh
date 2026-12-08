@@ -7,9 +7,12 @@ Steps (recipe configs/hgrid_*.yaml, command ``akmesh hgrid``):
    counterclockwise (``ocsmesh.utils.order_mesh``);
 2. interpolate the DEM (GEBCO, 0-360) to the nodes;
 2b. ``mesh_elevations`` (optional): inside the ``mask`` polygons, the
-   elevations of another SCHISM mesh (e.g. ``hgrid_stofs3dpac.gr3`` with
-   ``stofs_clip_mask.shp``) replace the DEM's: the source mesh is clipped to
-   the mask and interpolated linearly on its triangles;
+   elevations of another mesh (.2dm, .gr3 or .ll; e.g.
+   ``stofs_3d_pac_hgrid.2dm`` with ``stofs_clip_mask.shp``) replace the
+   DEM's: the source mesh is clipped to the mask and interpolated linearly
+   on its triangles. ``values`` says whether the file holds depths (positive
+   down, default; always so for .gr3) or elevations; a source anti-correlated
+   with the DEM (sign inverted) stops the run;
 3. elevation limits, all as maxima on the elevation (positive up):
    - ``max_elevation`` (default -3) everywhere: at least 3 m deep;
    - ``max_elevation_areas``: polygons with their own maximum (0 at or below
@@ -149,15 +152,77 @@ def read_gr3(path: Path, bbox=None) -> tuple:
     tri = els[els[:, 1] == 3][:, 2:5]
     quad = els[els[:, 1] == 4][:, 2:6]
     tri = np.vstack([tri, quad[:, [0, 1, 2]], quad[:, [0, 2, 3]]]).astype(int) - 1
-    if bbox is not None:
-        x0, y0, x1, y1 = bbox
-        inb = (lon >= x0) & (lon <= x1) & (lat >= y0) & (lat <= y1)
-        tri = tri[inb[tri].any(axis=1)]
-        keep = np.unique(tri)
-        new = np.full(nn, -1)
-        new[keep] = np.arange(len(keep))
-        lon, lat, elev, tri = lon[keep], lat[keep], elev[keep], new[tri]
-    return lon, lat, elev, tri
+    return _subset(lon, lat, elev, tri, bbox)
+
+
+def _subset(lon, lat, val, tri, bbox):
+    """The elements with a node inside ``bbox`` (and their nodes)."""
+    if bbox is None:
+        return lon, lat, val, tri
+    x0, y0, x1, y1 = bbox
+    inb = (lon >= x0) & (lon <= x1) & (lat >= y0) & (lat <= y1)
+    tri = tri[inb[tri].any(axis=1)]
+    keep = np.unique(tri)
+    new = np.full(len(lon), -1)
+    new[keep] = np.arange(len(keep))
+    return lon[keep], lat[keep], val[keep], new[tri]
+
+
+def read_2dm(path: Path, bbox=None, values: str = "elevation") -> tuple:
+    """``(lon, lat, elevation, tria)`` of an SMS .2dm (ND, E3T, E4Q lines;
+    node ids in any order): longitudes 0-360, 0-based triangles (quads
+    split). The ND value is an elevation (positive up) or, with
+    ``values='depth'``, a depth (positive down). Read in chunks, so large
+    meshes are fine; ``bbox`` as in ``read_gr3``."""
+    import pandas as pd
+    nd, e3, e4 = [], [], []
+    for ch in pd.read_csv(path, sep=r"\s+", header=None, names=range(7),
+                          dtype=str, chunksize=2_000_000, on_bad_lines="skip"):
+        card = ch[0]
+        for key, cols, out in (("ND", [1, 2, 3, 4], nd),
+                               ("E3T", [2, 3, 4], e3),
+                               ("E4Q", [2, 3, 4, 5], e4)):
+            sel = card == key
+            if sel.any():
+                out.append(ch.loc[sel, cols].to_numpy(dtype="f8"))
+    if not nd or not (e3 or e4):
+        raise ValueError(f"{path}: no ND/E3T/E4Q lines (not a 2DM mesh?)")
+    nd = np.vstack(nd)
+    ids = nd[:, 0].astype(np.int64)
+    order = np.argsort(ids)
+    ids, nd = ids[order], nd[order]
+
+    def index(node_ids):
+        node_ids = node_ids.astype(np.int64)
+        pos = np.searchsorted(ids, node_ids)
+        if (pos >= len(ids)).any() or not np.array_equal(ids[pos], node_ids):
+            raise ValueError(f"{path}: elements refer to missing nodes")
+        return pos
+
+    tri = [index(e) for e in e3]
+    for q in e4:
+        q = index(q)
+        tri += [q[:, [0, 1, 2]], q[:, [0, 2, 3]]]
+    tri = np.vstack(tri)
+    val = nd[:, 3]
+    elev = -val if values == "depth" else val
+    return _subset(np.mod(nd[:, 1], 360.0), nd[:, 2], elev, tri, bbox)
+
+
+def read_mesh_file(path: Path, bbox=None, values=None) -> tuple:
+    """``(lon, lat, elevation, tria)`` of a .gr3 (or .ll; values are depths
+    unless ``values='elevation'``) or a .2dm (``values`` required: 'depth'
+    or 'elevation')."""
+    suffix = Path(path).suffix.lower()
+    if suffix == ".2dm":
+        if values not in ("depth", "elevation"):
+            raise ValueError(f"{Path(path).name}: a .2dm needs values: depth "
+                             f"or values: elevation")
+        return read_2dm(path, bbox, values)
+    if suffix in (".gr3", ".ll"):
+        lon, lat, elev, tri = read_gr3(path, bbox)
+        return lon, lat, (-elev if values == "elevation" else elev), tri
+    raise ValueError(f"{Path(path).name}: mesh must be .gr3, .ll or .2dm")
 
 
 def mesh_elevations(x, y, z, me) -> tuple:
@@ -182,8 +247,8 @@ def mesh_elevations(x, y, z, me) -> tuple:
         return z, report
     pad = 0.25
     x0, y0, x1, y1 = mask.bounds
-    lon, lat, elev, tri = read_gr3(me["mesh"], (x0 - pad, y0 - pad,
-                                                x1 + pad, y1 + pad))
+    lon, lat, elev, tri = read_mesh_file(
+        me["mesh"], (x0 - pad, y0 - pad, x1 + pad, y1 + pad), me.get("values"))
     if len(tri) == 0:
         raise ValueError(f"{Path(me['mesh']).name} has no element inside the "
                          f"bounds of {Path(me['mask']).name}")
@@ -203,8 +268,21 @@ def mesh_elevations(x, y, z, me) -> tuple:
     v = np.ma.filled(interp(x[idx], y[idx]), np.nan)
     ok = np.isfinite(v)
     change = v[ok] - z[idx[ok]]
+    # A source read with the wrong sign (depth taken as elevation or the
+    # reverse) is anti-correlated with the DEM values it replaces: stop.
+    corr = None
+    if ok.sum() >= 20 and np.std(v[ok]) > 0 and np.std(z[idx[ok]]) > 0:
+        corr = float(np.corrcoef(v[ok], z[idx[ok]])[0, 1])
+        if corr < -0.3:
+            raise ValueError(
+                f"{Path(me['mesh']).name}: its values are anti-correlated "
+                f"with the DEM inside the mask (r = {corr:.2f}); the sign is "
+                f"probably wrong: set mesh_elevations values to "
+                f"{'elevation' if me.get('values', 'depth') == 'depth' else 'depth'}")
     z[idx[ok]] = v[ok]
     report.update({
+        "values": me.get("values", "depth"),
+        "correlation_with_dem": corr,
         "source_nodes_used": int(len(sub.coords)),
         "nodes_replaced": int(ok.sum()),
         "nodes_in_mask_without_source": int((~ok).sum()),
@@ -404,7 +482,16 @@ def load_recipe(path, data_dir=None) -> dict:
         me = raw["mesh_elevations"]
         if not isinstance(me, dict) or not {"mesh", "mask"} <= set(me):
             raise ValueError(f"{path.name}: mesh_elevations needs mesh and mask")
-        hc["mesh_elevations"] = {"mesh": p(me["mesh"]), "mask": p(me["mask"])}
+        values = me.get("values")
+        if values is not None and values not in ("depth", "elevation"):
+            raise ValueError(f"{path.name}: mesh_elevations values must be "
+                             f"depth or elevation, got {values!r}")
+        if str(me["mesh"]).lower().endswith(".2dm") and values is None:
+            raise ValueError(f"{path.name}: mesh_elevations of a .2dm needs "
+                             f"values: depth (positive down) or elevation "
+                             f"(positive up)")
+        hc["mesh_elevations"] = {"mesh": p(me["mesh"]), "mask": p(me["mask"]),
+                                 "values": values or "depth"}
     if raw.get("cte_depth"):
         ce = raw["cte_depth"]
         if not isinstance(ce, dict) or "shp" not in ce:

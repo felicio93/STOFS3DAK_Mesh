@@ -12,8 +12,10 @@ max_elevation_areas:       # replace max_elevation inside the polygons (highest 
 force_channels:
   shp: force_channels.shp
   depth_field: Depth
-mesh_elevations:           # elevations of this SCHISM mesh replace GEBCO inside the mask
-  mesh: hgrid_stofs3dpac.gr3   # in data_dir, or a full path (depth positive down, as any .gr3)
+mesh_elevations:           # elevations of this mesh replace GEBCO inside the mask
+  mesh: stofs_3d_pac_hgrid.2dm # in data_dir, or a full path (.2dm, .gr3 or .ll)
+  values: depth            # what the .2dm values are: depth (positive down) or elevation
+                           # (positive up); the step stops if they look inverted
   mask: stofs_clip_mask.shp
 cte_depth:                 # last step: nodes inside get the polygon's Depth as elevation
   shp: cte_depth.shp       # (m, negative below MSL: -7 = 7 m deep, 0 = MSL)

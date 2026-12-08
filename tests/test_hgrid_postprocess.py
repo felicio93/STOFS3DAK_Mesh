@@ -7,7 +7,8 @@ pytest.importorskip("ocsmesh")
 gpd = pytest.importorskip("geopandas")
 from shapely.geometry import box  # noqa: E402
 
-from stofs3dak_mesh.hgrid import cte_depth, mesh_elevations, read_gr3  # noqa: E402
+from stofs3dak_mesh.hgrid import (cte_depth, load_recipe, mesh_elevations,  # noqa: E402
+                                  read_2dm, read_gr3)
 
 
 def _write_gr3(path, lon, lat, depth, tri, quad=()):
@@ -110,3 +111,73 @@ def test_mesh_elevations_small_mask_in_coarse_source(tmp_path):
     out, rep = mesh_elevations(x, y, np.zeros(3), {"mesh": src, "mask": mask})
     assert rep["nodes_replaced"] == 3
     np.testing.assert_allclose(out, -100.0 * (x - 178.0), atol=1e-6)
+
+
+def _write_2dm(path, lon, lat, val, tri, quad=(), ids=None):
+    """2DM with node ids ``ids`` (default 1..n), elements first."""
+    ids = list(range(1, len(lon) + 1)) if ids is None else list(ids)
+    with open(path, "w") as fh:
+        fh.write("MESH2D\n")
+        k = 1
+        for t in tri:
+            fh.write(f"E3T {k} {ids[t[0]]} {ids[t[1]]} {ids[t[2]]} 1\n")
+            k += 1
+        for q in quad:
+            fh.write(f"E4Q {k} {ids[q[0]]} {ids[q[1]]} {ids[q[2]]} {ids[q[3]]} 1\n")
+            k += 1
+        for i, (x, y, v) in enumerate(zip(lon, lat, val)):
+            fh.write(f"ND {ids[i]} {x:.6f} {y:.6f} {v:.4f}\n")
+
+
+def test_read_2dm_ids_quads_and_sign(tmp_path):
+    f = tmp_path / "m.2dm"
+    lon = np.array([179.5, -179.5, -179.5, 179.5, 179.0])
+    lat = np.array([60.0, 60.0, 61.0, 61.0, 60.5])
+    _write_2dm(f, lon, lat, [10, 20, 30, 40, 50], tri=[[0, 4, 3]],
+               quad=[[0, 1, 2, 3]], ids=[7, 3, 12, 5, 9])        # any order
+    x, y, z, tri = read_2dm(f, values="depth")
+    order = np.argsort([7, 3, 12, 5, 9])                       # sorted by id
+    np.testing.assert_allclose(z, -np.array([10, 20, 30, 40, 50.])[order])
+    assert x.min() >= 0 and tri.shape == (3, 3)
+    pts = np.column_stack([x, y])[tri[0]]                        # first triangle
+    np.testing.assert_allclose(sorted(pts[:, 0]), sorted([179.5, 179.0, 179.5]))
+    _, _, z2, _ = read_2dm(f, values="elevation")
+    np.testing.assert_allclose(z2, -z)
+
+
+def test_mesh_elevations_from_2dm_depths_and_sign_check(tmp_path):
+    n = 21
+    xs, ys = np.meshgrid(np.linspace(178.0, 182.0, n), np.linspace(59.0, 63.0, n))
+    lon, lat = xs.ravel(), ys.ravel()
+    depth = 100.0 * (lon - 178.0) + 5.0
+    tri = []
+    for j in range(n - 1):
+        for i in range(n - 1):
+            a = j * n + i
+            tri += [[a, a + 1, a + n + 1], [a, a + n + 1, a + n]]
+    src = tmp_path / "pac.2dm"
+    _write_2dm(src, np.where(lon > 180, lon - 360, lon), lat, depth, tri)
+    mask = tmp_path / "mask.shp"
+    gpd.GeoSeries([box(179.2, 59.5, 181.5, 62.5)], crs="EPSG:4326").to_file(mask)
+    rng = np.random.default_rng(1)
+    x = rng.uniform(179.3, 181.4, 60)
+    y = rng.uniform(59.6, 62.4, 60)
+    dem = -(100.0 * (x - 178.0) + 5.0) + rng.normal(0, 5, 60)     # GEBCO-like
+    out, rep = mesh_elevations(x, y, dem, {"mesh": src, "mask": mask,
+                                           "values": "depth"})
+    np.testing.assert_allclose(out, -(100.0 * (x - 178.0) + 5.0), atol=1e-6)
+    assert rep["correlation_with_dem"] > 0.9
+    with pytest.raises(ValueError, match="anti-correlated"):
+        mesh_elevations(x, y, dem, {"mesh": src, "mask": mask,
+                                    "values": "elevation"})
+
+
+def test_recipe_2dm_needs_values(tmp_path):
+    r = tmp_path / "h.yaml"
+    r.write_text("name: t\ndem: d.tif\nmax_elevation: -3\n"
+                 "mesh_elevations: {mesh: p.2dm, mask: m.shp}\n")
+    with pytest.raises(ValueError, match="values"):
+        load_recipe(r)
+    r.write_text("name: t\ndem: d.tif\nmax_elevation: -3\n"
+                 "mesh_elevations: {mesh: p.2dm, mask: m.shp, values: depth}\n")
+    assert load_recipe(r)["mesh_elevations"]["values"] == "depth"

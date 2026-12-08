@@ -123,13 +123,15 @@ Steps:
 1. open the mesh and orient every element counterclockwise (`order_mesh`);
 2. interpolate GEBCO to the nodes (`interp_method`, default linear);
    - `mesh_elevations` (optional): inside the `mask` polygons
-     (`stofs_clip_mask.shp`), the elevations of another SCHISM mesh
-     (`hgrid_stofs3dpac.gr3`, depth positive down as any `.gr3`; in
-     `data_dir` or a full path) replace GEBCO's: the source mesh is clipped
-     to the mask (`ocsmesh.utils.clip_mesh_by_shape`) and interpolated
-     linearly on its triangles. Only the node and element blocks are read,
-     so a large mesh is fine; the summary reports the nodes replaced and the
-     change;
+     (`stofs_clip_mask.shp`), the elevations of another mesh
+     (`stofs_3d_pac_hgrid.2dm`; `.2dm`, `.gr3` or `.ll`, in `data_dir` or a
+     full path) replace GEBCO's: the source mesh is clipped to the mask
+     (`ocsmesh.utils.clip_mesh_by_shape`) and interpolated linearly on its
+     triangles. `values: depth` (positive down; always for `.gr3`) or
+     `values: elevation` says what the file holds (required for `.2dm`); the
+     step stops if the result is anti-correlated with GEBCO (sign inverted).
+     Only the nodes and elements are read, so a large mesh is fine; the
+     summary reports the nodes replaced, the change and the correlation;
 3. elevation limits, all maxima on the elevation (positive up):
    - `max_elevation: -3`: at least 3 m deep everywhere;
    - `max_elevation_areas`: polygons with their own maximum in place of -3
@@ -149,7 +151,7 @@ Steps:
 | `configs/hgrid_m70.yaml` | M70-M72: force channels, -3 m everywhere else |
 | `configs/hgrid_m73.yaml` | M73: force channels, 0 m in `clip_to_zero`, +5 m in `clip_to_five`, -3 m elsewhere |
 | `configs/hgrid_m74.yaml` | M74: as `hgrid_m73`, written as `hgrid_m74` (made with the polygons of 2026-11-30) |
-| `configs/hgrid_m7_250m.yaml` | as `hgrid_m74`, plus STOFS-3D-Pacific elevations inside `stofs_clip_mask.shp` and the constant elevations of `cte_depth.shp` |
+| `configs/hgrid_m7_250m.yaml` | as `hgrid_m74`, plus STOFS-3D-Pacific elevations (`stofs_3d_pac_hgrid.2dm`) inside `stofs_clip_mask.shp` and the constant elevations of `cte_depth.shp` |
 
 ## High-resolution areas
 

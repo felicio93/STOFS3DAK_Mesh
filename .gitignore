@@ -5,3 +5,5 @@ dist/
 .pytest_cache/
 results/
 preview/
+inputs/*.2dm
+inputs/*.gr3
