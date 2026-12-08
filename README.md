@@ -12,8 +12,8 @@ submits the batch job that builds the mesh on the HPC.
 
 | recipe | mesh |
 |---|---|
-| `configs/m5_no_center.yaml` | the mesh of the M70-M74 runs (2026-11-19, `fast`, 1,701,388 nodes) |
-| `configs/m6_hires.yaml` | m5 + 750 m areas from `500m_areas.shp` (to 1500 m over ~10 km), `bnd_factor` 1.2 |
+| `configs/m5_no_center.yaml` | the recipe of the M70-M74 mesh (2026-11-19, `fast`, 1,701,388 nodes; built then with `bnd_factor` 1.5 and the patched OCSMesh, now 1.0 and OCSMesh main) |
+| `configs/m6_hires.yaml` | m5 + 750 m areas from `500m_areas.shp` (to 1500 m over ~10 km) |
 
 `inputs/` holds every input file (domain, refinement and clipping polygons,
 GEBCO), so a clone has all it needs; the recipes point at it with
@@ -75,7 +75,7 @@ hmin: 750
 hmax: 3500
 method: fast                                         # fast | exact
 engine: gmsh                                         # gmsh | triangle
-bnd_factor: 1.2                                      # Gmsh 'adapt' boundary spacing = size x this
+bnd_factor: 1.0                                      # Gmsh 'adapt' boundary spacing = size x this; keep 1.0
 metric_crs: EPSG:3338                                # where sizes are measured (or auto)
 machine: gaea_c6                                     # stofs3dak_mesh/machines/<name>.yaml, or a path
 job: {time: "08:00:00"}                              # optional sbatch overrides

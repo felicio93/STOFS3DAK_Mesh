@@ -12,7 +12,9 @@ hmin: 750
 hmax: 3500
 method: fast
 engine: gmsh
-bnd_factor: 1.2
+bnd_factor: 1.0     # Gmsh 'adapt' boundary spacing = size x this. Keep 1.0: larger values
+                    # make the boundary elements coarser and flatter (1.5: first row ~1.2-1.4x
+                    # the interior, quality down to 0.7; tested 2026-12-08)
 metric_crs: EPSG:3338
 machine: gaea_c6
 refinements:

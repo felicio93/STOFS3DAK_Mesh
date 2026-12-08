@@ -25,6 +25,19 @@ def test_force_metric_crs_is_refused():
         parse({**BASE, "force_metric_crs": True})
 
 
+def test_mesh_recipes_parse_with_bnd_factor_1():
+    """Every mesh recipe in configs/ parses; bnd_factor > 1 makes the
+    boundary elements coarser and flatter, so the recipes keep 1.0."""
+    from pathlib import Path
+    import yaml
+    recipes = [p for p in sorted(Path(__file__).parents[1].glob("configs/*.yaml"))
+               if "refinements" in yaml.safe_load(p.read_text())]
+    assert recipes
+    for p in recipes:
+        cfg = parse(yaml.safe_load(p.read_text()), source=p)
+        assert cfg.bnd_factor == 1.0, p.name
+
+
 def test_parse_data_dir_override():
     cfg = parse(BASE, data_dir="/other")
     assert str(cfg.refinements[0].shp) == "/other/a.shp"
