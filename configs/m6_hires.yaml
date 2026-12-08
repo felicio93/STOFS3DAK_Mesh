@@ -15,7 +15,10 @@ engine: gmsh
 bnd_factor: 1.0     # Gmsh 'adapt' boundary spacing = size x this. Keep 1.0: larger values
                     # make the boundary elements coarser and flatter (1.5: first row ~1.2-1.4x
                     # the interior, quality down to 0.7; tested 2026-12-08)
-metric_crs: EPSG:3338
+metric_crs: "+proj=lcc +lat_1=52.75 +lat_2=71.75 +lat_0=62.25 +lon_0=-171.5 +k_0=1.014049 +ellps=WGS84 +units=m +no_defs"
+    # Lambert conformal fitted to the AK domain (what OCSMesh metric_crs 'auto' picks), scaled so
+    # elements are never coarser than requested (0.964-1.000 of the size). Conformal = equilateral
+    # triangles on the ground; EPSG:3338 (equal-area) stretched them ~7% north of 72N (tested 2026-12-08)
 machine: gaea_c6
 refinements:
   - {name: shelf_150, kind: patch, shp: 150m_contour.shp, size: 1500, rate: 1.48e-5}

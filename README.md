@@ -46,7 +46,7 @@ akmesh submit -c configs/m6_hires.yaml                    # sbatch
 laptop against a local copy of the inputs.
 
 **check** reads every input, shifts it to 0-360 and evaluates the recipe on a
-2 km grid (`--res`) in EPSG:3338 with the OCSMesh rules. It prints each
+2 km grid (`--res`) in the recipe's `metric_crs` with the OCSMesh rules. It prints each
 refinement (area, transition distance), the area and node count per size
 class, an estimated node count, and notes where a region constraint raises a
 finer patch. It writes `preview/<name>/<name>_hfun_preview.png` and a GeoTIFF
@@ -76,7 +76,7 @@ hmax: 3500
 method: fast                                         # fast | exact
 engine: gmsh                                         # gmsh | triangle
 bnd_factor: 1.0                                      # Gmsh 'adapt' boundary spacing = size x this; keep 1.0
-metric_crs: EPSG:3338                                # where sizes are measured (or auto)
+metric_crs: "+proj=lcc +lat_1=52.75 +lat_2=71.75 +lat_0=62.25 +lon_0=-171.5 +k_0=1.014049 +ellps=WGS84 +units=m +no_defs"   # where sizes are measured
 machine: gaea_c6                                     # stofs3dak_mesh/machines/<name>.yaml, or a path
 job: {time: "08:00:00"}                              # optional sbatch overrides
 refinements:
@@ -158,7 +158,7 @@ file of the same form.
 
 OCSMesh (main after #267-#271) handles the domain across 180 itself:
 `akmesh build` gives Geom, Hfun and MeshDriver `lon_convention: 0-360` and
-`metric_crs` (EPSG:3338 by default), passes the DEM as it is (a global
+`metric_crs` (default: the Lambert conformal below), passes the DEM as it is (a global
 -180..180 GEBCO is shown in 0-360 longitudes by OCSMesh when it is clipped to
 the domain; `akmesh hgrid` does the same through `Raster.roll_lon`, with no
 copy), and the mesh comes out in EPSG:4326 with 0-360 longitudes. The build
@@ -166,6 +166,14 @@ still stops if an element spans more than 90 degrees of longitude. The
 earlier workarounds (`force_metric_crs`, the `<stem>_360.tif` DEM copy, the
 output wrap) are gone; a recipe with `force_metric_crs` is refused with a
 message.
+
+`metric_crs` defaults to a Lambert conformal projection fitted to the domain
+(the one OCSMesh `metric_crs: auto` picks), scaled so elements are never
+coarser than requested (0.964-1.000 of the size over the domain). Being
+conformal, it keeps triangles equilateral on the ground everywhere; EPSG:3338
+(Alaska Albers, equal-area) gave the typical triangle north of 72N a 7%
+stretch (median longest/shortest edge 1.069 against 1.004, tested on the
+recipe 2026-12-08). The M70-M74 meshes used EPSG:3338.
 
 ## Tests
 

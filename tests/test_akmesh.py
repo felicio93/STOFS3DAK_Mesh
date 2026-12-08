@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 from shapely.geometry import box
 
-from stofs3dak_mesh.config import ConfigError, parse
+from stofs3dak_mesh.config import AK_METRIC_CRS, ConfigError, parse
 from stofs3dak_mesh.inputs import refinement_parts, shift_to_360
 
 BASE = dict(name="t", data_dir="/data", domain="d.shp", dem="dem.tif",
@@ -16,7 +16,8 @@ def test_parse_paths_and_defaults():
     cfg = parse(BASE)
     assert str(cfg.domain) == "/data/d.shp"
     assert str(cfg.refinements[0].shp) == "/data/a.shp"
-    assert cfg.method == "fast" and cfg.metric_crs == "EPSG:3338"
+    assert cfg.method == "fast" and cfg.metric_crs == AK_METRIC_CRS
+    assert "+proj=lcc" in AK_METRIC_CRS
     assert cfg.bnd_factor == 1.0
 
 
@@ -27,7 +28,8 @@ def test_force_metric_crs_is_refused():
 
 def test_mesh_recipes_parse_with_bnd_factor_1():
     """Every mesh recipe in configs/ parses; bnd_factor > 1 makes the
-    boundary elements coarser and flatter, so the recipes keep 1.0."""
+    boundary elements coarser and flatter, so the recipes keep 1.0, and they
+    use the conformal AK metric CRS (equilateral triangles on the ground)."""
     from pathlib import Path
     import yaml
     recipes = [p for p in sorted(Path(__file__).parents[1].glob("configs/*.yaml"))
@@ -36,6 +38,7 @@ def test_mesh_recipes_parse_with_bnd_factor_1():
     for p in recipes:
         cfg = parse(yaml.safe_load(p.read_text()), source=p)
         assert cfg.bnd_factor == 1.0, p.name
+        assert cfg.metric_crs == AK_METRIC_CRS, p.name
 
 
 def test_parse_data_dir_override():

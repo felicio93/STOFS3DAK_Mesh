@@ -3,7 +3,8 @@ DEM and the refinements, MeshDriver) and write .2dm, .gr3 and a summary JSON.
 
 Needs OCSMesh main after the antimeridian work (#267-#271): Geom, Hfun and
 MeshDriver work in 0-360 longitudes (``lon_convention``), sizes and
-distances in ``metric_crs`` (EPSG:3338 by default), the global GEBCO DEM is
+distances in ``metric_crs`` (default: a Lambert conformal fitted to the
+AK domain, config.AK_METRIC_CRS), the global GEBCO DEM is
 read as it is (cut at 180), and the mesh comes out in EPSG:4326 with 0-360
 longitudes. No workarounds (metric-CRS override, 0-360 DEM copy, longitude
 wrap) are needed any more; ``require_ocsmesh_antimeridian`` stops early with

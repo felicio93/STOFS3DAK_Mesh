@@ -12,7 +12,7 @@ Example (configs/m5_no_center.yaml reproduces the M70 mesh)::
     method: fast            # fast | exact
     engine: gmsh            # gmsh | triangle
     bnd_factor: 1.0
-    metric_crs: EPSG:3338
+    metric_crs: "+proj=lcc ... +k_0=1.014049 ..."   # AK_METRIC_CRS (default)
     machine: gaea_c6
     job: {time: "08:00:00"}  # optional sbatch overrides
     refinements:
@@ -52,6 +52,12 @@ ENGINES = ("gmsh", "triangle")
 MACHINES_DIR = Path(__file__).parent / "machines"
 
 
+# Lambert conformal fitted to the AK domain (OCSMesh metric_crs 'auto'), scaled
+# so elements are never coarser than requested: equilateral triangles on the
+# ground everywhere (EPSG:3338, equal-area, stretched them ~7% north of 72N).
+AK_METRIC_CRS = "+proj=lcc +lat_1=52.75 +lat_2=71.75 +lat_0=62.25 +lon_0=-171.5 +k_0=1.014049 +ellps=WGS84 +units=m +no_defs"
+
+
 class ConfigError(ValueError):
     pass
 
@@ -81,7 +87,7 @@ class Config:
     method: str = "fast"
     engine: str = "gmsh"
     bnd_factor: float = 1.0
-    metric_crs: str = "EPSG:3338"
+    metric_crs: str = AK_METRIC_CRS
     machine: str = "gaea_c6"
     job: dict = field(default_factory=dict)
     source: Optional[Path] = None
@@ -191,7 +197,7 @@ def parse(raw: dict, source: Optional[Path] = None,
         out_root=_path(out_root, data_dir) if out_root else None,
         method=method, engine=engine,
         bnd_factor=float(raw.get("bnd_factor", 1.0)),
-        metric_crs=str(raw.get("metric_crs", "EPSG:3338")),
+        metric_crs=str(raw.get("metric_crs", AK_METRIC_CRS)),
         machine=str(raw.get("machine", "gaea_c6")),
         job=dict(raw.get("job") or {}), source=source, raw=raw)
 

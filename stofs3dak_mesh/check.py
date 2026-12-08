@@ -2,8 +2,9 @@
 laptop).
 
 Checks every input (exists, polygons, 0-360 after the shift), then evaluates
-the recipe on a regular grid in the metric CRS (default 2 km, EPSG:3338 is
-equal-area) with the same rules OCSMesh uses:
+the recipe on a regular grid in the recipe's metric CRS (default 2 km; OCSMesh
+meshes in that CRS too, so areas and sizes are counted as it counts them)
+with the same rules OCSMesh uses:
 
   start at hmax; patches: h = min(h, size*(1 + rate*d)); then regions
   (min: h = max(h, size*(1 - rate*d)), max: h = min(h, size*(1 + rate*d)));
