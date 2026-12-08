@@ -14,7 +14,6 @@ method: fast
 engine: gmsh
 bnd_factor: 1.2
 metric_crs: EPSG:3338
-force_metric_crs: true
 machine: gaea_c6
 refinements:
   - {name: shelf_150, kind: patch, shp: 150m_contour.shp, size: 1500, rate: 1.48e-5}

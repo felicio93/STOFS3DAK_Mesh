@@ -62,7 +62,7 @@ def cmd_submit(a) -> int:
 def cmd_build(a) -> int:
     from .build import build
     cfg = _cfg(a)
-    build(cfg, Path(a.out_dir), nprocs=a.nprocs, force_raster=a.force_raster)
+    build(cfg, Path(a.out_dir), nprocs=a.nprocs)
     return 0
 
 
@@ -125,8 +125,6 @@ def main(argv=None) -> int:
     common(p)
     p.add_argument("--out-dir", required=True)
     p.add_argument("--nprocs", type=int, default=1)
-    p.add_argument("--force-raster", action="store_true",
-                   help="re-roll the DEM to 0-360 even if the copy looks current")
     p.set_defaults(func=cmd_build)
 
     p = sub.add_parser("hgrid", help="SCHISM hgrid from a built mesh (needs OCSMesh)")

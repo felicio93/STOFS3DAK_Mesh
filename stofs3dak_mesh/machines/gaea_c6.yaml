@@ -18,8 +18,9 @@ setup: |
   source /ncrc/proj/nos-surge/Felicio.Cassalho/miniconda3/etc/profile.d/conda.sh
   conda activate ocsmesh_mpi_test
 # OCSMesh checkout put first on PYTHONPATH (empty: the one installed in the env).
-# ak/lon360-patched = the 0-360 workarounds used for the M70 mesh.
-ocsmesh_path: /gpfs/f6/nos-surge/scratch/Felicio.Cassalho/OCSMesh_MPI/OCSMesh_ak_patched
+# It must be OCSMesh main after the antimeridian work (#267-#271); akmesh build
+# stops otherwise. (The M70 mesh used ak/lon360-patched + workarounds.)
+ocsmesh_path: /gpfs/f6/nos-surge/scratch/Felicio.Cassalho/OCSMesh_MPI/OCSMesh_main
 # Default results folder when the recipe has no out_root.
 out_root: /gpfs/f6/nos-surge/scratch/Felicio.Cassalho/OCSMesh_MPI/AK_LargeDomain_Mesh/results
 launcher: srun --ntasks=1 --cpus-per-task={cpus} --cpu-bind=cores

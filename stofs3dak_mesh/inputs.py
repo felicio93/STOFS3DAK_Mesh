@@ -2,15 +2,13 @@
 
 The Alaska domain crosses the antimeridian in the Bering Sea. Inputs may be
 -180..180 or 0-360: shapefile vertices with lon < 0 get +360 in memory on
-every run (so edited polygons just work), and a global -180..180 GeoTIFF is
-rolled once into ``<stem>_360.tif`` next to it (a pure column permutation,
-reused while newer than the original). A raster that is already 0-360 is
-used as is.
+every run (so edited polygons just work). The DEM is read as it is: OCSMesh
+(main after #271) shows a global -180..180 raster in the domain's
+longitudes itself, without a copy (``open_dem``).
 """
 from __future__ import annotations
 
 import logging
-import os
 from pathlib import Path
 
 import numpy as np
@@ -113,49 +111,15 @@ def check_0_360(name: str, shape) -> tuple:
     return x0, y0, x1, y1
 
 
-def ensure_dem_360(src_path: Path, force: bool = False) -> Path:
-    """A 0-360 version of ``src_path`` (the file itself if already 0-360)."""
-    import rasterio
-    from rasterio.windows import Window
-    src_path = Path(src_path)
-    dst = src_path.with_name(f"{src_path.stem}_360.tif")
-    if not src_path.is_file():
-        if dst.is_file():
-            _logger.warning("%s missing; using %s", src_path.name, dst.name)
-            return dst
-        raise FileNotFoundError(src_path)
-    with rasterio.open(src_path) as src:
-        b = src.bounds
-        if b.left >= 0:
-            _logger.info("  %s already 0-360; used as is", src_path.name)
-            return src_path
-        if (dst.is_file() and not force
-                and dst.stat().st_mtime >= src_path.stat().st_mtime):
-            _logger.info("  reusing %s (newer than %s)", dst.name, src_path.name)
-            return dst
-        res = src.transform.a
-        n_neg = int(round(-b.left / res))
-        if (abs(b.left + 180) > res or abs(b.right - 180) > res
-                or abs(src.width * res - 360) > res or n_neg >= src.width):
-            raise ValueError(f"{src_path.name} is neither 0-360 nor a global "
-                             f"-180..180 raster (bounds {tuple(b)})")
-        _logger.info("  rolling %s -> %s (%d x %d)", src_path.name, dst.name,
-                     src.width, src.height)
-        prof = src.profile.copy()
-        prof.update(transform=rasterio.Affine(res, 0, b.left + n_neg * res,
-                                              0, src.transform.e, b.top),
-                    tiled=True, blockxsize=512, blockysize=512,
-                    compress="deflate", BIGTIFF="IF_SAFER")
-        tmp = dst.with_name(f".{dst.name}.{os.getpid()}.tmp")
-        n_pos = src.width - n_neg
-        try:
-            with rasterio.open(tmp, "w", **prof) as out:
-                for r0 in range(0, src.height, 512):
-                    h = min(512, src.height - r0)
-                    for c0, c1, d0 in ((n_neg, src.width, 0), (0, n_neg, n_pos)):
-                        out.write(src.read(window=Window(c0, r0, c1 - c0, h)),
-                                  window=Window(d0, r0, c1 - c0, h))
-            os.replace(tmp, dst)
-        finally:
-            tmp.unlink(missing_ok=True)
-    return dst
+def open_dem(path: Path):
+    """The DEM as an OCSMesh Raster. A global -180..180 raster is shown with
+    0-360 longitudes (``Raster.roll_lon``: a VRT, no data copied), so nodes
+    on both sides of 180 are interpolated without a seam."""
+    from ocsmesh import Raster
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    rast = Raster(str(path))
+    if rast.wraps_globe() and rast.roll_lon(0.0):
+        _logger.info("  %s: global raster shown in 0-360 longitudes", path.name)
+    return rast

@@ -1,20 +1,18 @@
 """Build the mesh with OCSMesh (Geom from the domain polygon, Hfun from the
-refinements, MeshDriver), wrap it to 0-360 and write .2dm, .gr3 and a
-summary JSON.
+DEM and the refinements, MeshDriver) and write .2dm, .gr3 and a summary JSON.
 
-How the antimeridian is handled: OCSMesh's ``utils.estimate_bounds_utm``
-returns None for longitudes > 180, which makes size-function distances run
-in degrees. With ``force_metric_crs`` every metric-CRS lookup returns
-``metric_crs`` (EPSG:3338, Alaska Albers, which PROJ evaluates correctly for
-0-360 input). OCSMesh branch ``ak/lon360-patched`` also reads
-OCSMESH_METRIC_CRS, which worker processes inherit. The mesh is written in
-EPSG:4326 with lon % 360 (connectivity untouched).
+Needs OCSMesh main after the antimeridian work (#267-#271): Geom, Hfun and
+MeshDriver work in 0-360 longitudes (``lon_convention``), sizes and
+distances in ``metric_crs`` (EPSG:3338 by default), the global GEBCO DEM is
+read as it is (cut at 180), and the mesh comes out in EPSG:4326 with 0-360
+longitudes. No workarounds (metric-CRS override, 0-360 DEM copy, longitude
+wrap) are needed any more; ``require_ocsmesh_antimeridian`` stops early with
+an older OCSMesh.
 """
 from __future__ import annotations
 
 import json
 import logging
-import os
 import subprocess
 import time
 from pathlib import Path
@@ -22,11 +20,11 @@ from pathlib import Path
 import numpy as np
 
 from . import __version__
-from .inputs import (check_0_360, ensure_dem_360, load_shape, read_polygons,
-                     refinement_parts)
+from .inputs import check_0_360, load_shape, read_polygons, refinement_parts
 
 _logger = logging.getLogger("akmesh")
 OUTPUT_CRS = "EPSG:4326"
+LON_CONVENTION = "0-360"
 
 
 def _git_commit(path: Path) -> str:
@@ -38,28 +36,19 @@ def _git_commit(path: Path) -> str:
         return "unknown"
 
 
-def force_metric_crs(metric_crs: str) -> None:
-    from ocsmesh import utils
-    from pyproj import CRS
-    metric = CRS.from_user_input(metric_crs)
-    os.environ["OCSMESH_METRIC_CRS"] = metric.to_string()
-
-    # same signature as utils.estimate_bounds_utm (callers pass crs=...)
-    def _metric(bounds, crs="EPSG:4326"):  # noqa: ARG001
-        return metric if CRS.from_user_input(crs).is_geographic else None
-
-    utils.estimate_bounds_utm = _metric
-    _logger.info("Metric CRS for all calculations forced to %s", metric.to_string())
-
-
-def wrap_lon_360(mesh) -> None:
-    from pyproj import CRS
-    md = mesh.meshdata
-    if md.crs is None or not CRS.from_user_input(md.crs).is_geographic:
-        raise ValueError(f"expected a geographic CRS to wrap, got {md.crs}")
-    coords = md.coords.copy()
-    coords[:, 0] = np.mod(coords[:, 0], 360.0)
-    md.coords = coords
+def require_ocsmesh_antimeridian() -> None:
+    """Stop with a clear message on an OCSMesh without antimeridian support
+    (before #267-#271: no lon_convention, no global-DEM roll)."""
+    import inspect
+    from ocsmesh import Raster
+    from ocsmesh.geom.collector import GeomCollector
+    if not (hasattr(Raster, "clip_to_domain")
+            and "lon_convention" in inspect.signature(GeomCollector).parameters):
+        import ocsmesh
+        raise RuntimeError(
+            f"OCSMesh at {Path(ocsmesh.__file__).parent} has no antimeridian "
+            f"support; use OCSMesh main after #271 (machine file ocsmesh_path, "
+            f"or the env's install)")
 
 
 def mesh_summary(mesh) -> dict:
@@ -101,10 +90,12 @@ def apply_refinements(hfun, cfg, parts, shape_crs) -> None:
                 hfun.add_region_constraint(**kw)
 
 
-def build(cfg, out_dir: Path, nprocs: int = 1, force_raster: bool = False) -> dict:
+def build(cfg, out_dir: Path, nprocs: int = 1) -> dict:
     import geopandas as gpd
     import ocsmesh
     from ocsmesh import Geom, Hfun, MeshDriver, Raster
+
+    require_ocsmesh_antimeridian()
 
     out = Path(out_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -116,10 +107,8 @@ def build(cfg, out_dir: Path, nprocs: int = 1, force_raster: bool = False) -> di
     _logger.info("stofs3dak_mesh %s (%s)", __version__, _git_commit(pkg_dir))
     _logger.info("OCSMesh: %s (%s)", ocsmesh_dir, ocsmesh_commit)
     _logger.info("Mesh %s: method=%s engine=%s hmin=%g hmax=%g bnd_factor=%g "
-                 "nprocs=%d", cfg.name, cfg.method, cfg.engine, cfg.hmin,
-                 cfg.hmax, cfg.bnd_factor, nprocs)
-    if cfg.force_metric_crs:
-        force_metric_crs(cfg.metric_crs)
+                 "metric_crs=%s nprocs=%d", cfg.name, cfg.method, cfg.engine,
+                 cfg.hmin, cfg.hmax, cfg.bnd_factor, cfg.metric_crs, nprocs)
 
     _logger.info("Step 1: shapes")
     t = time.time()
@@ -138,18 +127,23 @@ def build(cfg, out_dir: Path, nprocs: int = 1, force_raster: bool = False) -> di
 
     _logger.info("Step 2: Geom")
     t = time.time()
-    # No rasters: the domain polygon alone defines the geometry, which avoids
-    # raster boundary extraction across the antimeridian.
+    # No rasters: the domain polygon alone defines the geometry.
     geom = Geom([], base_shape=domain, base_shape_crs=domain_crs,
-                zmin=-10000.0, zmax=99999.0)
+                zmin=-10000.0, zmax=99999.0, lon_convention=LON_CONVENTION)
     timings["geom_s"] = time.time() - t
 
     _logger.info("Step 3: Hfun")
     t = time.time()
-    rast = Raster(ensure_dem_360(cfg.dem, force_raster))
-    _logger.info("  DEM %s bbox %s", rast.path, rast.get_bbox().bounds)
+    # the DEM as it is: a global raster cut at 180 is shown in the domain's
+    # longitudes by OCSMesh when it is clipped to the domain
+    if not Path(cfg.dem).is_file():
+        raise FileNotFoundError(cfg.dem)
+    rast = Raster(str(cfg.dem))
+    _logger.info("  DEM %s bbox %s (global: %s)", cfg.dem,
+                 rast.get_bbox().bounds, rast.wraps_globe())
     hfun = Hfun([rast], hmin=cfg.hmin, hmax=cfg.hmax, nprocs=nprocs,
-                base_shape=domain, base_shape_crs=domain_crs, method=cfg.method)
+                base_shape=domain, base_shape_crs=domain_crs, method=cfg.method,
+                metric_crs=cfg.metric_crs, lon_convention=LON_CONVENTION)
     if nprocs > 1:
         hfun.execution_mode = "parallel"
     apply_refinements(hfun, cfg, parts, domain_crs)
@@ -158,12 +152,12 @@ def build(cfg, out_dir: Path, nprocs: int = 1, force_raster: bool = False) -> di
     _logger.info("Step 4: MeshDriver")
     t = time.time()
     mesh = MeshDriver(geom, hfun, crs=OUTPUT_CRS, engine_name=cfg.engine,
+                      metric_crs=cfg.metric_crs, lon_convention=LON_CONVENTION,
                       bnd_representation="adapt",
                       bnd_factor=cfg.bnd_factor).run()
     timings["mesh_s"] = time.time() - t
 
-    _logger.info("Step 5: wrap to 0-360 and write")
-    wrap_lon_360(mesh)
+    _logger.info("Step 5: check and write")
     summary = mesh_summary(mesh)
     _logger.info("Mesh: %s", summary)
     if summary["lon_min"] < 0 or summary["lon_max"] >= 360:
@@ -180,6 +174,7 @@ def build(cfg, out_dir: Path, nprocs: int = 1, force_raster: bool = False) -> di
               "stofs3dak_mesh": {"version": __version__,
                                  "commit": _git_commit(pkg_dir)},
               "ocsmesh": {"path": str(ocsmesh_dir), "commit": ocsmesh_commit},
+              "metric_crs": cfg.metric_crs, "lon_convention": LON_CONVENTION,
               "timings": timings, "mesh": summary}
     with open(out / f"{cfg.name}_summary.json", "w", encoding="utf-8") as fh:
         json.dump(result, fh, indent=2, default=str)

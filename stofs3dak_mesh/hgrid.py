@@ -34,7 +34,7 @@ import numpy as np
 
 from . import __version__
 from .build import _git_commit
-from .inputs import ensure_dem_360, read_polygons, shift_to_360
+from .inputs import open_dem, read_polygons, shift_to_360
 
 _logger = logging.getLogger("akmesh")
 
@@ -140,7 +140,7 @@ def sort_boundaries(mesh) -> dict:
 
 def make_hgrid(hc, mesh_path: Path, out_dir: Path) -> dict:
     import ocsmesh
-    from ocsmesh import Mesh, Raster
+    from ocsmesh import Mesh
 
     t0 = time.time()
     out = Path(out_dir)
@@ -161,7 +161,7 @@ def make_hgrid(hc, mesh_path: Path, out_dir: Path) -> dict:
 
     _logger.info("Step 2: interpolate %s (%s)", Path(hc["dem"]).name,
                  hc.get("interp_method", "linear"))
-    mesh.interpolate([Raster(ensure_dem_360(hc["dem"]))],
+    mesh.interpolate([open_dem(hc["dem"])],
                      method=hc.get("interp_method", "linear"))
     z = np.asarray(mesh.value, dtype="f8").reshape(-1)
     n_nan = int(np.isnan(z).sum())

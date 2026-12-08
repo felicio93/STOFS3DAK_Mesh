@@ -16,7 +16,13 @@ def test_parse_paths_and_defaults():
     cfg = parse(BASE)
     assert str(cfg.domain) == "/data/d.shp"
     assert str(cfg.refinements[0].shp) == "/data/a.shp"
-    assert cfg.method == "fast" and cfg.force_metric_crs
+    assert cfg.method == "fast" and cfg.metric_crs == "EPSG:3338"
+    assert cfg.bnd_factor == 1.0
+
+
+def test_force_metric_crs_is_refused():
+    with pytest.raises(ConfigError, match="force_metric_crs"):
+        parse({**BASE, "force_metric_crs": True})
 
 
 def test_parse_data_dir_override():

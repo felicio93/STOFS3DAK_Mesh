@@ -11,9 +11,8 @@ Example (configs/m5_no_center.yaml reproduces the M70 mesh)::
     hmax: 3500
     method: fast            # fast | exact
     engine: gmsh            # gmsh | triangle
-    bnd_factor: 1.5
+    bnd_factor: 1.0
     metric_crs: EPSG:3338
-    force_metric_crs: true
     machine: gaea_c6
     job: {time: "08:00:00"}  # optional sbatch overrides
     refinements:
@@ -83,7 +82,6 @@ class Config:
     engine: str = "gmsh"
     bnd_factor: float = 1.0
     metric_crs: str = "EPSG:3338"
-    force_metric_crs: bool = True
     machine: str = "gaea_c6"
     job: dict = field(default_factory=dict)
     source: Optional[Path] = None
@@ -176,8 +174,11 @@ def parse(raw: dict, source: Optional[Path] = None,
 
     known = {"name", "data_dir", "out_root", "domain", "dem", "hmin", "hmax",
              "method", "engine", "bnd_factor", "metric_crs",
-             "force_metric_crs", "machine", "job", "refinements",
-             "description"}
+             "machine", "job", "refinements", "description"}
+    if "force_metric_crs" in raw:
+        raise ConfigError(
+            "force_metric_crs is gone: OCSMesh main (after #271) handles the "
+            "antimeridian itself; remove the key (metric_crs still applies)")
     unknown = set(raw) - known
     if unknown:
         raise ConfigError(f"unknown key(s) {sorted(unknown)}")
@@ -191,7 +192,6 @@ def parse(raw: dict, source: Optional[Path] = None,
         method=method, engine=engine,
         bnd_factor=float(raw.get("bnd_factor", 1.0)),
         metric_crs=str(raw.get("metric_crs", "EPSG:3338")),
-        force_metric_crs=bool(raw.get("force_metric_crs", True)),
         machine=str(raw.get("machine", "gaea_c6")),
         job=dict(raw.get("job") or {}), source=source, raw=raw)
 

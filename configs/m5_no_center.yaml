@@ -11,7 +11,6 @@ method: fast
 engine: gmsh
 bnd_factor: 1.5
 metric_crs: EPSG:3338
-force_metric_crs: true
 machine: gaea_c6
 refinements:
   # 1500 m on the shelf; 1500 -> 2500 m over ~45 km outside

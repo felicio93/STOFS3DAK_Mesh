@@ -28,6 +28,9 @@ conda activate <env with ocsmesh and gmsh>     # on Gaea: ocsmesh_mpi_test
 pip install -e .                               # optional: job.sh puts this checkout on PYTHONPATH
 akmesh --help
 ```
+`akmesh build` and `akmesh hgrid` need OCSMesh main after the antimeridian
+work (#267-#271); the machine file's `ocsmesh_path` points at that checkout,
+and the build stops with a message on an older OCSMesh.
 Without `pip install`, use `PYTHONPATH=<checkout> python -m stofs3dak_mesh.cli`
 in place of `akmesh`. `akmesh check` needs geopandas, rasterio, scipy and
 matplotlib, but not OCSMesh.
@@ -67,14 +70,13 @@ name: AK_m6_hires
 data_dir: ../inputs                                  # relative to this file; paths below are taken from here
 out_root: /gpfs/.../results                          # optional; default from the machine file
 domain: AKdomain_20261014.shp
-dem: GEBCO_2026.tif                                  # 0-360, or global -180..180 (rolled once to <stem>_360.tif)
+dem: GEBCO_2026.tif                                  # 0-360, or global -180..180 (read as it is)
 hmin: 750
 hmax: 3500
 method: fast                                         # fast | exact
 engine: gmsh                                         # gmsh | triangle
 bnd_factor: 1.2                                      # Gmsh 'adapt' boundary spacing = size x this
-metric_crs: EPSG:3338
-force_metric_crs: true                               # the antimeridian workaround (see below)
+metric_crs: EPSG:3338                                # where sizes are measured (or auto)
 machine: gaea_c6                                     # stofs3dak_mesh/machines/<name>.yaml, or a path
 job: {time: "08:00:00"}                              # optional sbatch overrides
 refinements:
@@ -154,15 +156,16 @@ file of the same form.
 
 ## Antimeridian
 
-OCSMesh's `utils.estimate_bounds_utm` returns `None` for longitudes above 180,
-which makes size-function distances run in degrees. With
-`force_metric_crs: true`, every metric-CRS lookup returns `metric_crs`
-(EPSG:3338, Alaska Albers), and `OCSMESH_METRIC_CRS` is exported for worker
-processes (read by the OCSMesh branch `ak/lon360-patched`, which the Gaea
-machine file uses). The mesh is written in EPSG:4326 and wrapped with
-`lon % 360`; the build stops if an element spans more than 90 degrees of
-longitude. Set `force_metric_crs: false` for an OCSMesh with antimeridian
-support.
+OCSMesh (main after #267-#271) handles the domain across 180 itself:
+`akmesh build` gives Geom, Hfun and MeshDriver `lon_convention: 0-360` and
+`metric_crs` (EPSG:3338 by default), passes the DEM as it is (a global
+-180..180 GEBCO is shown in 0-360 longitudes by OCSMesh when it is clipped to
+the domain; `akmesh hgrid` does the same through `Raster.roll_lon`, with no
+copy), and the mesh comes out in EPSG:4326 with 0-360 longitudes. The build
+still stops if an element spans more than 90 degrees of longitude. The
+earlier workarounds (`force_metric_crs`, the `<stem>_360.tif` DEM copy, the
+output wrap) are gone; a recipe with `force_metric_crs` is refused with a
+message.
 
 ## Tests
 
