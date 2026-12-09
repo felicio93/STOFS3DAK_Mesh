@@ -86,7 +86,7 @@ def cmd_hgrid(a) -> int:
            f'--out-dir "{out}"'
            + (f' --data-dir "{Path(a.data_dir).resolve()}"' if a.data_dir else ""))
     job.write_text(render_job(hc["name"], out, load_machine(hc.get("machine", "gaea_c6")),
-                              {"time": "02:00:00", **(hc.get("job") or {})},
+                              {"time": "00:30:00", **(hc.get("job") or {})},
                               cmd, log="hgrid"))
     job.chmod(0o755)
     print(f"output folder: {out}\njob script:    {job}")
@@ -133,7 +133,7 @@ def main(argv=None) -> int:
     p.add_argument("--out-dir", default=None,
                    help="output folder (default: <mesh folder>/<name>)")
     p.add_argument("--submit", action="store_true",
-                   help="run it as a batch job (machine of the recipe, 2 h)")
+                   help="run it as a batch job (machine of the recipe, 30 min)")
     p.set_defaults(func=cmd_hgrid)
 
     a = ap.parse_args(argv)
