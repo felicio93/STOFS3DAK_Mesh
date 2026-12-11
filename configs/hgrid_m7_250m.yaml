@@ -4,6 +4,8 @@
 name: hgrid_m7_250m
 data_dir: ../inputs
 dem: GEBCO_2026.tif
+min_edge_m: 1.0           # merge nodes of edges < 1 m (a 0.30 m edge near 198.39E 55.21N
+                           # is zero-area for WW3's single-precision PDLIB: M14 stopped)
 interp_method: linear
 max_elevation: -3
 max_elevation_areas:       # replace max_elevation inside the polygons (highest wins on overlap)

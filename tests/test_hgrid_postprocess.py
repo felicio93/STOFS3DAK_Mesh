@@ -185,3 +185,64 @@ def test_recipe_2dm_needs_values(tmp_path):
     r.write_text("name: t\ndem: d.tif\nmax_elevation: -3\n"
                  "mesh_elevations: {mesh: p.2dm, mask: m.shp, values: depth}\n")
     assert load_recipe(r)["mesh_elevations"]["values"] == "depth"
+
+
+# --------------------------------------------------------------------------
+# min_edge_m: merging the nodes of very short edges (WW3 single precision)
+# --------------------------------------------------------------------------
+
+def _needle_mesh():
+    """A 3x3-node grid at 198 E, 55 N (~600 m cells) plus a node 0.3 m east
+    of the centre node, splitting one cell into a needle: the M14 case."""
+    import numpy as np
+    d = 0.0054                                   # ~600 m in latitude
+    xs, ys = 198.39 + d * np.arange(3), 55.2 + d * np.arange(3)
+    lon, lat = [x for y in ys for x in xs], [y for y in ys for x in xs]
+    # extra node 3x3 = index 9, 0.3 m east of the centre node 4
+    lon.append(lon[4] + 0.3 / (6371000 * np.cos(np.radians(lat[4]))) * 180 / np.pi)
+    lat.append(lat[4])
+    tri = [[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 9], [1, 9, 4], [3, 4, 7],
+           [3, 7, 6], [9, 5, 8], [9, 8, 7], [4, 9, 7]]
+    return np.array(lon), np.array(lat), np.array(tri)
+
+
+def test_single_precision_flags_the_needle():
+    import numpy as np
+    from stofs3dak_mesh.hgrid import single_precision_degenerate, _signed_area
+    lon, lat, tri = _needle_mesh()
+    assert (_signed_area(lon, lat, tri) > 0).all()          # fine in double
+    bad = single_precision_degenerate(lon, lat, tri)
+    assert len(bad) >= 1                                    # not in single
+
+
+def test_merge_short_edges_removes_needle():
+    import numpy as np
+    from stofs3dak_mesh.hgrid import (merge_short_edges, _signed_area,
+                                      single_precision_degenerate)
+    lon, lat, tri = _needle_mesh()
+    lon2, lat2, tri2, rep = merge_short_edges(lon, lat, tri, 1.0)
+    assert rep["short_edges"] == 1 and rep["removed_nodes"] == 1
+    assert rep["removed_triangles"] == 2                    # both sides of the edge
+    assert rep["merged_groups"][0]["nodes_1based"] == [5, 10]
+    assert len(lon2) == 9 and len(tri2) == len(tri) - 2
+    assert tri2.max() == 8 and (_signed_area(lon2, lat2, tri2) > 0).all()
+    assert len(single_precision_degenerate(lon2, lat2, tri2)) == 0
+
+
+def test_merge_short_edges_no_change():
+    import numpy as np
+    from stofs3dak_mesh.hgrid import merge_short_edges
+    lon, lat, tri = _needle_mesh()
+    lon2, lat2, tri2, rep = merge_short_edges(lon, lat, tri, 0.1)
+    assert rep["short_edges"] == 0 and tri2 is tri or (tri2 == tri).all()
+
+
+def test_recipe_min_edge_m(tmp_path):
+    import pytest
+    from stofs3dak_mesh.hgrid import load_recipe
+    r = tmp_path / "r.yaml"
+    r.write_text("name: t\ndem: d.tif\nmax_elevation: -3\nmin_edge_m: 1.0\n")
+    assert load_recipe(r)["min_edge_m"] == 1.0
+    r.write_text("name: t\ndem: d.tif\nmax_elevation: -3\nmin_edge_m: 0\n")
+    with pytest.raises(ValueError):
+        load_recipe(r)

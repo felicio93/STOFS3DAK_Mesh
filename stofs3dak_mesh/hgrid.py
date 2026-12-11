@@ -5,6 +5,13 @@ Steps (recipe configs/hgrid_*.yaml, command ``akmesh hgrid``):
 
 1. open the mesh (EPSG:4326, lon 0-360) and orient every element
    counterclockwise (``ocsmesh.utils.order_mesh``);
+1b. ``min_edge_m`` (optional): every pair of nodes joined by an edge
+   shorter than this (metres) is merged into one node at their mean
+   position, and the triangles that collapse are removed (stops if a
+   remaining triangle would turn over). Always reported: the triangles WW3
+   (PDLIB, single-precision node coordinates) would see as zero-area; a
+   0.30 m edge of the m7_250m mesh stopped UFS SCHISM+WW3 (M14). 1 m
+   removes it with margin (resolution at 200 deg lon is ~0.8 m);
 2. interpolate the DEM (GEBCO, 0-360) to the nodes;
 2b. ``mesh_elevations`` (optional): inside the ``mask`` polygons, the
    elevations of another mesh (.2dm, .gr3 or .ll; e.g.
@@ -306,6 +313,100 @@ def sort_boundaries(mesh) -> dict:
     return sizes
 
 
+_R_EARTH = 6371000.0
+
+
+def edge_lengths_m(lon, lat, a, b):
+    """Great-circle-ish (equirectangular) length in metres of edges a-b."""
+    phi = np.radians(0.5 * (lat[a] + lat[b]))
+    dx = np.radians(lon[b] - lon[a]) * np.cos(phi)
+    dy = np.radians(lat[b] - lat[a])
+    return _R_EARTH * np.hypot(dx, dy)
+
+
+def single_precision_degenerate(lon, lat, tri) -> np.ndarray:
+    """Indices of the triangles whose area is < tiny in single precision,
+    computed as WW3 PDLIB does (yowpdlibmain.F90: node x/y in rkind = 4)."""
+    x = np.asarray(lon, dtype=np.float32)
+    y = np.asarray(lat, dtype=np.float32)
+    i1, i2, i3 = tri[:, 0], tri[:, 1], tri[:, 2]
+    dxp1, dyp1 = x[i2] - x[i1], y[i2] - y[i1]
+    dxp3, dyp3 = x[i1] - x[i3], y[i1] - y[i3]
+    area = (dxp3 * dyp1 - dyp3 * dxp1) * np.float32(0.5)
+    return np.where(area < np.finfo(np.float32).tiny)[0]
+
+
+def _signed_area(lon, lat, tri):
+    phi = np.radians(lat[tri].mean(axis=1))
+    x = np.radians(lon[tri]) * np.cos(phi)[:, None]
+    y = np.radians(lat[tri])
+    return 0.5 * ((x[:, 1] - x[:, 0]) * (y[:, 2] - y[:, 0])
+                  - (x[:, 2] - x[:, 0]) * (y[:, 1] - y[:, 0]))
+
+
+def merge_short_edges(lon, lat, tri, min_edge_m: float):
+    """Merge the nodes of every edge shorter than min_edge_m (metres).
+
+    Returns (lon, lat, tri, report): merged nodes sit at the mean position
+    of their group, collapsed triangles are dropped, unused nodes removed
+    and the rest renumbered in their original order. Raises if a remaining
+    triangle that touched a merged node is no longer counterclockwise."""
+    lon = np.asarray(lon, dtype="f8")
+    lat = np.asarray(lat, dtype="f8")
+    tri = np.asarray(tri, dtype=np.int64)
+    edges = np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]])
+    edges = np.unique(np.sort(edges, axis=1), axis=0)
+    length = edge_lengths_m(lon, lat, edges[:, 0], edges[:, 1])
+    short = edges[length < float(min_edge_m)]
+    rep = {"min_edge_m": float(min_edge_m), "short_edges": int(len(short)),
+           "merged_groups": [], "removed_triangles": 0, "removed_nodes": 0}
+    if not len(short):
+        return lon, lat, tri, rep
+
+    parent = np.arange(len(lon))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for a, b in short:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+    root = np.array([find(i) for i in range(len(lon))])
+    groups = {}
+    for i in np.where(root != np.arange(len(lon)))[0]:
+        groups.setdefault(int(root[i]), [int(root[i])]).append(int(i))
+    lon2, lat2 = lon.copy(), lat.copy()
+    for r, members in groups.items():
+        lon2[r] = lon[members].mean()
+        lat2[r] = lat[members].mean()
+        rep["merged_groups"].append({
+            "nodes_1based": [m + 1 for m in members],
+            "lon": round(float(lon2[r]), 7), "lat": round(float(lat2[r]), 7),
+            "edge_m": round(float(edge_lengths_m(lon, lat, np.array(members[:1]),
+                                                 np.array(members[1:2]))[0]), 3)})
+    tri2 = root[tri]
+    keep = (tri2[:, 0] != tri2[:, 1]) & (tri2[:, 1] != tri2[:, 2]) & \
+           (tri2[:, 2] != tri2[:, 0])
+    rep["removed_triangles"] = int((~keep).sum())
+    tri2 = tri2[keep]
+    touched = np.isin(tri2, list(groups)).any(axis=1)
+    if touched.any():
+        area = _signed_area(lon2, lat2, tri2[touched])
+        if (area <= 0).any():
+            raise RuntimeError(
+                f"merging edges < {min_edge_m} m turns {(area <= 0).sum()} "
+                f"triangle(s) over: fix the mesh there by hand "
+                f"({rep['merged_groups'][:3]})")
+    used = np.zeros(len(lon), bool)
+    used[tri2.ravel()] = True
+    new_id = np.cumsum(used) - 1
+    rep["removed_nodes"] = int((~used).sum())
+    return lon2[used], lat2[used], new_id[tri2], rep
+
+
 def make_hgrid(hc, mesh_path: Path, out_dir: Path) -> dict:
     import ocsmesh
     from ocsmesh import Mesh
@@ -321,6 +422,24 @@ def make_hgrid(hc, mesh_path: Path, out_dir: Path) -> dict:
     md = mesh.meshdata if hasattr(mesh, "meshdata") else mesh.msh_t
     mesh = Mesh(ocsmesh.utils.order_mesh(md))
     md = mesh.meshdata if hasattr(mesh, "meshdata") else mesh.msh_t
+    edge_rep = None
+    if hc.get("min_edge_m"):
+        quad = getattr(md, "quad", None)
+        if quad is not None and len(np.asarray(quad).reshape(-1)):
+            raise ValueError("min_edge_m: the mesh has quadrilaterals")
+        _logger.info("Step 1b: merge nodes of edges shorter than %s m",
+                     hc["min_edge_m"])
+        lon, lat, tri, edge_rep = merge_short_edges(
+            md.coords[:, 0], md.coords[:, 1],
+            np.asarray(md.tria, dtype=np.int64).reshape(-1, 3),
+            float(hc["min_edge_m"]))
+        _logger.info("  %s", json.dumps(edge_rep))
+        if edge_rep["short_edges"]:
+            from pyproj import CRS
+            mesh = Mesh(ocsmesh.utils.msht_from_numpy(
+                np.column_stack([lon, lat]), triangles=tri,
+                crs=CRS.from_epsg(4326)))
+            md = mesh.meshdata if hasattr(mesh, "meshdata") else mesh.msh_t
     x, y = md.coords[:, 0], md.coords[:, 1]
     if x.min() < 0:
         raise ValueError(f"mesh longitudes {x.min():.2f}..{x.max():.2f}: "
@@ -372,6 +491,17 @@ def make_hgrid(hc, mesh_path: Path, out_dir: Path) -> dict:
         raise RuntimeError("no open boundary: the open_boundaries shapes do "
                            "not cross the mesh edge")
 
+    sp_bad = single_precision_degenerate(
+        md.coords[:, 0], md.coords[:, 1],
+        np.asarray(md.tria, dtype=np.int64).reshape(-1, 3))
+    if len(sp_bad):
+        _logger.warning("  %d triangle(s) degenerate in single precision "
+                        "(WW3 PDLIB stops on them), first: %s; set "
+                        "min_edge_m: 1.0 in the recipe", len(sp_bad),
+                        [int(i) + 1 for i in sp_bad[:5]])
+    else:
+        _logger.info("  no triangle degenerate in single precision (WW3 PDLIB)")
+
     _logger.info("Step 5: write")
     gr3 = out / f"{name}.gr3"
     mesh.write(str(gr3), format="grd", overwrite=True)
@@ -387,6 +517,9 @@ def make_hgrid(hc, mesh_path: Path, out_dir: Path) -> dict:
         "nodes": int(len(z)), "triangles": int(len(md.tria)),
         "dem_elevation": {"min": float(z_dem.min()), "max": float(z_dem.max())},
         "depth": {"min": float(depth.min()), "max": float(depth.max())},
+        "min_edge": edge_rep,
+        "single_precision_degenerate": [int(i) + 1 for i in sp_bad[:20]],
+        "single_precision_degenerate_count": int(len(sp_bad)),
         "mesh_elevations": mesh_rep,
         "limits": limits,
         "cte_depth": cte_rep,
@@ -415,7 +548,7 @@ def load_recipe(path, data_dir=None) -> dict:
     known = {"name", "description", "data_dir", "dem", "interp_method",
              "max_elevation", "max_elevation_areas", "force_channels",
              "mesh_elevations", "cte_depth", "open_boundaries", "machine",
-             "job"}
+             "job", "min_edge_m"}
     unknown = set(raw) - known
     if unknown:
         raise ValueError(f"{path.name}: unknown key(s) {sorted(unknown)}")
@@ -461,6 +594,8 @@ def load_recipe(path, data_dir=None) -> dict:
             raise ValueError(f"{path.name}: cte_depth needs shp (and field)")
         hc["cte_depth"] = {"shp": p(ce["shp"]),
                            "field": str(ce.get("field", "Depth"))}
+    if raw.get("min_edge_m") is not None and float(raw["min_edge_m"]) <= 0:
+        raise ValueError(f"{path.name}: min_edge_m must be > 0")
     if hc.get("interp_method", "linear") not in ("linear", "nearest", "spline"):
         raise ValueError("interp_method must be linear, nearest or spline")
     return hc
