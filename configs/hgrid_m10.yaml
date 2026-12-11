@@ -1,0 +1,27 @@
+# hgrid for COHO M10: as hgrid_m7_250m, for the base mesh
+# COHO/M10/fix/hgrid_m7_250m.gr3 (the m7_250m mesh with one node moved by hand
+# to lengthen its 0.30 m edge). No min_edge_m: merging nodes would renumber the
+# mesh, and M10's other files (hotstart, partition, sources, ...) follow its
+# numbering. The single-precision check still runs and reports.
+#   akmesh hgrid -c configs/hgrid_m10.yaml --mesh <...>/M10/fix/hgrid_m7_250m.gr3 --out-dir <folder> --submit
+name: hgrid_m10
+data_dir: ../inputs
+dem: GEBCO_2026.tif
+interp_method: linear
+max_elevation: -3
+max_elevation_areas:       # replace max_elevation inside the polygons (highest wins on overlap)
+  - {shp: clip_to_zero.shp, max_elevation: 0}
+  - {shp: clip_to_five.shp, max_elevation: 5}
+force_channels:
+  shp: force_channels.shp
+  depth_field: Depth
+mesh_elevations:           # elevations of this mesh replace GEBCO inside the mask
+  mesh: stofs_3d_pac_hgrid.2dm # in data_dir, or a full path (.2dm, .gr3 or .ll)
+  values: depth            # what the .2dm values are: depth (positive down) or elevation
+                           # (positive up); the step stops if they look flipped
+  mask: stofs_clip_mask.shp
+cte_depth:                 # last step: nodes inside get the polygon's Depth as elevation
+  shp: cte_depth.shp       # (m, negative below MSL: -7 = 7 m deep, 0 = MSL)
+  field: Depth
+open_boundaries: bnd1.shp
+machine: gaea_c6
